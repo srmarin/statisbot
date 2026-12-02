@@ -12,6 +12,8 @@ from statisbot.context import AppContext
 from statisbot.handlers.quests import build_quest_service
 from statisbot.services.editions import EditionComposer, EditionSection, EditionTask
 from statisbot.services.moments import MomentSection
+from statisbot.services.onthisday import OnThisDaySection
+from statisbot.services.questions import QuestionSection
 from statisbot.services.quests import QuestSection
 from statisbot.services.streaks import StreakSection, StreakService
 
@@ -21,7 +23,9 @@ def edition_sections(app: AppContext) -> list[EditionSection]:
     return [
         StreakSection(StreakService(app.activity, app.users, app.prefs)),
         MomentSection(app.messages, app.users),
+        OnThisDaySection(app.messages, app.users, app.settings.app.retention_days),
         QuestSection(build_quest_service(app)),
+        QuestionSection(app.messages, app.users),
     ]
 
 

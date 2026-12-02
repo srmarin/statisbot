@@ -13,6 +13,7 @@ from telegram.ext import ContextTypes
 
 from statisbot.context import AppContext
 from statisbot.handlers.base import BaseHandler, BotSender
+from statisbot.handlers.bits import bits_weekly_sections
 from statisbot.handlers.edition import edition_task
 from statisbot.handlers.plants import build_plant_service
 from statisbot.handlers.quests import build_quest_service
@@ -42,6 +43,7 @@ class JobRunner(BaseHandler):
         # Extra blocks of the Monday report, after the titles.
         self._weekly_sections: list[WeeklySection] = [
             GardenerSection(build_plant_service(app)),
+            *bits_weekly_sections(app),
         ]
         self._quests = build_quest_service(app)
         self._roasts = build_roast_service(app)

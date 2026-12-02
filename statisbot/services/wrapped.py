@@ -14,6 +14,7 @@ from datetime import date, timedelta
 
 from statisbot.domain.ports import ActivityStore, MessageStore, PrefsStore, UserStore
 from statisbot.domain.time import ChatClock
+from statisbot.domain.words import top_words
 from statisbot.domain.wrapped import (
     TOP_MEMBERS,
     Period,
@@ -25,7 +26,6 @@ from statisbot.domain.wrapped import (
     rank_members,
     retained_window,
     top_hours,
-    top_words,
 )
 from statisbot.services.moments import first_quotable, rank_replied
 

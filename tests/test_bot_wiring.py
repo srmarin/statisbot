@@ -47,6 +47,7 @@ def test_application_registers_callbacks_and_commands() -> None:
         "progreso",
         "rachas",
         "momento",
+        "taldia",
         "wrapped",
         "apodos",
         "bromas",
@@ -54,7 +55,20 @@ def test_application_registers_callbacks_and_commands() -> None:
         "planta",
         "jardin",
         "misiones",
+        "preguntas",
+        "sorteo",
+        "quedada",
+        "recordatorio",
+        "recordatorios",
+        "mapa",
+        "palabra",
     } <= commands
+    patterns = {
+        handler.pattern.pattern
+        for handler in handlers
+        if isinstance(handler, CallbackQueryHandler) and handler.pattern is not None
+    }
+    assert r"^qd:" in patterns
 
 
 def test_scheduled_jobs_are_registered() -> None:
@@ -71,11 +85,17 @@ def test_scheduled_jobs_are_registered() -> None:
         "retention",
         "backup",
         "daily_edition",
+        "quedada_tick",
+        "reminders_due",
     }
 
     # The healthcheck allows 180s of silence; a minute between stamps leaves
     # room for two missed ticks before the container is declared unhealthy.
     assert jobs["heartbeat"].trigger.interval == timedelta(seconds=60)
+    # Reminders are at most a minute late and a missed tick is caught by the next.
+    assert jobs["quedada_tick"].trigger.interval == timedelta(seconds=60)
+    # Reminders are delivered by a once-a-minute tick that reads the database.
+    assert jobs["reminders_due"].trigger.interval == timedelta(seconds=60)
 
     # PTB/APScheduler map 0 to Sunday, so the weekly job must use 1 (Monday):
     # it fires at 00:00:05 on Monday for the Monday-Sunday week that just ended.

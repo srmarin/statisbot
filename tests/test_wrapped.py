@@ -15,8 +15,8 @@ from statisbot.db.repositories import MessageRepository, PrefsRepository, UserRe
 from statisbot.domain.activity import Activity, MemberDayActivity
 from statisbot.domain.models import MessageKind
 from statisbot.domain.time import ChatClock
+from statisbot.domain.words import LAUGH, top_words, words_of
 from statisbot.domain.wrapped import (
-    LAUGH,
     Period,
     PeriodKind,
     find_couple,
@@ -25,8 +25,6 @@ from statisbot.domain.wrapped import (
     parse_period,
     rank_members,
     retained_window,
-    top_words,
-    words_of,
     year_period,
 )
 from statisbot.handlers.wrapped import WrappedHandlers

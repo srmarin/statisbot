@@ -16,11 +16,20 @@ Python 3.13, SQLite, python-telegram-bot, OpenRouter.
 | `/grafica [@quien]` | hourly bar chart, PNG |
 | `/top [hoy\|semana\|todo]` | leaderboard |
 | `/rachas` | consecutive-day streaks: current 🔥, best and last active day |
+| `/taldia` | tal día como hoy: a message from the same date one year ago, most-replied first, otherwise a pick that stays the same all day; only while retention still keeps it |
 | `/wrapped [mes\|año] [pasado]` | monthly or yearly recap: totals, capped podium, peak hours, media, pareja del chat (mutual replies), top words, longest thread and most-replied message; says which window the text-based parts cover |
 | `/duelo` | this week's 1v1 duel and its score breakdown (alias `/duelos`) |
 | `/planta` | my plant: grows one point per active day, two on a 3+ day streak; wilts (cosmetically) after `plant_wilt_days` silent days |
 | `/jardin` | the group's garden, top 12 plants, plus last week's best gardener 👑 |
+| `/hall` | hall of fame: longest message, most replies received in a day, latest hour, most stickers in a day and longest monologue (`/bromas on` only), each with its date (alias `/records`) |
 | `/misiones` | my three quests this week and how far along each one is (alias `/mision`) |
+| `/preguntas` | up to three questions (`?` or `¿`) nobody answered for 3+ hours within the last day; no mentions, links to the message in supergroups |
+| `/sorteo [@a @b ...] [sin mí] [cruel]` | draw one member: the ones named (@handles or text mentions), or everyone active in the last 14 days; `sin mí`/`-yo` leaves the requester out, `cruel` gives one extra ticket per silent day; opted-out members never enter; nothing is stored |
+| `/quedada [when] [where]` | one plan per chat, e.g. `/quedada sábado 21:00 en el bar de Pepe`: Voy / Quizá / No voy buttons with live counts, a reminder two hours before and a final headcount at the start; `/quedada cerrar` or `/quedada cancelar` (creator or admin) |
+| `/recordatorio <cuándo> <qué>` | one-off reminder posted in the group: `2h`, `30m`, `1d`, `1h30m`, `18:30`, `mañana 10:00`, `24/12 18:00`, `24/12/2027 18:00`; up to a year ahead |
+| `/recordatorios` | the group's pending reminders, with cancel buttons for your own (admins: all) |
+| `/mapa [semana\|mes]` | weekday × hour heatmap PNG of the last 7 or 30 days, from the activity ledger (alias `/heatmap`; `bits.heatmap`) |
+| `/palabra` | most repeated word of the week so far: stopwords, links, mentions and laughs left out, counted once per message (`bits.word_of_week`) |
 | `/all` | mention everyone the bot has seen |
 | `/privacidad` | what is stored and for how long |
 | `/progreso [on\|off]` | delete my progression metadata or re-enable recording (alias `/juego`) |
@@ -33,13 +42,16 @@ Scheduled work, all in the configured timezone:
 
 | Time | Job |
 |---|---|
+| every minute | `reminders_due`: deliver due reminders, once each |
 | 00:00:05 daily | daily report for the completed day |
-| 00:00:05 Monday | weekly report for the completed Monday–Sunday week, with titles, the best gardener (largest weekly plant growth) and the opt-in roast |
+| 00:00:05 Monday | weekly report for the completed Monday–Sunday week, with titles, the best gardener (largest weekly plant growth), the palabra de la semana and the opt-in roast |
 | 00:00:10 Monday | duels: settle last week, crown the winners, draw this week's 1v1 pairings |
 | 00:00:15 Monday | quests: record last week's completions, draw three quests per active member; posts nothing (the Monday edition mentions them); catches up within the week |
 | 04:10 | refresh the OpenRouter model catalog |
 | 04:20 | retention: messages/edits at `retention_days`; progression at `stats_retention_days` when configured; 90-day ledger floor |
 | 04:30 | daily backup; keeps 14 daily snapshots and 2 pre-migration copies per schema version |
+| every minute | `quedada_tick`: sends due /quedada reminders (claimed in the database, so once) and closes plans that have started with the final headcount |
+| every 15 min | modo silencio, only for chats in `bits.silence_chat_ids`: after `silence_hours` of waking-hours silence (10:00–23:00 by default) posts one old quote or a "¿estáis muertos?"; once per quiet period, claimed in `job_runs` |
 | 21:00 | daily edition: one evening post per chat composed from sections (streaks and momento del día); catches up the same evening only |
 
 ## Why the rewrite
@@ -116,6 +128,14 @@ independently of message text. Leave it unset to keep progression indefinitely,
 or set an integer to prune it on its own window. It should not be shorter than
 `retention_days`, or progression will reset before the messages it describes.
 
+`[bits]` switches the small recurring bits independently: `heatmap` (`/mapa`),
+`word_of_week` (the Monday block and `/palabra`) and modo silencio, which is
+opt-in per chat through `silence_chat_ids` (allowlisted chats only; empty, the
+default, schedules no job at all). `silence_hours` (8), `silence_wake_hour` (10)
+and `silence_sleep_hour` (23) define the quiet period: only waking hours count,
+and the nudge is only posted while awake. It never quotes an edited, deleted,
+forgotten or opted-out message, and stores nothing new.
+
 Priority is environment, then `.env`, then `config.toml`, then defaults.
 Invalid configuration (unknown timezone, unknown role, `chunk_size = 0`,
 `min_uptime = 101`) fails at startup rather than at report time.
@@ -159,6 +179,30 @@ self-replies never help. Completion is a guarded `completed_at` write and a
 quest appears at most once per member and week, so it is rewarded at most once.
 Each row stores its `reward`; `credited_at` stays empty until a currency exists
 to credit it (`QuestRepository.uncredited_rewards`).
+
+`/quedada` keeps one open plan per chat in `quedadas` (a partial unique
+index) and one answer per member in `quedada_rsvps`. The date accepts `hoy`,
+`mañana`, `pasado mañana`, a Spanish weekday or `dd/mm[/aaaa]`, plus a time such
+as `21:00`, `21h` or `a las 21`, in `app.tz`; past instants and plans more than
+60 days away are rejected. Buttons only vote while the plan is open and has
+not started. The `quedada_tick` job runs every minute and keeps no memory: a
+reminder is claimed with a guarded `reminded_at` write before sending and
+released if Telegram refuses it, so it fires once and survives restarts.
+Closing (start reached, `/quedada cerrar`, `/quedada cancelar`) stores the
+totals on the plan and deletes every RSVP in one transaction. `/forget` deletes
+the member's answer and nulls `creator_user_id`; the plan ages out with
+`retention_days`.
+Reminders (`/recordatorio`) live in `reminders` (schema v13, `Retention.CONTENT`):
+creator id, text and due instant, never a name. The database is the schedule:
+a once-a-minute job claims due rows with a guarded `claimed_at IS NULL` update,
+sends, and deletes the row once Telegram accepts, so overlapping ticks and
+restarts cannot double-fire. A failed send releases the claim for the next
+tick and is dropped after 3 attempts; a claim left by a crashed process is
+dropped rather than re-sent (a duplicate is worse than a miss); anything more
+than 12 hours overdue is dropped. Past dates and horizons beyond a year are
+rejected; caps are 5 pending per member and 20 per chat. The delivered message
+mentions only its creator (a `tg://user` text mention, since they asked to be
+pinged). Cancel, delivery and `/forget` delete the row.
 
 `local_date` and `local_hour` are the columns the daily, weekly, top and chart queries use. On a DST day
 the local day is 23 or 25 hours long; reports filter on those columns, and only
@@ -268,7 +312,7 @@ snapshot.
 
 ## Tests
 
-`make check` runs 500 tests in about a second. The interesting ones:
+`make check` runs 713 tests in about a second. The interesting ones:
 
 - both DST transitions, and the 23/25-hour days they produce;
 - local midnight boundaries (a 23:30 UTC message belongs to the next local day);
@@ -291,11 +335,18 @@ snapshot.
 - plants growing monotonically, wilting without losing growth and reviving
   after a gap, and the weekly gardener crowned on the week's delta, not age;
 - momento del día ignoring cross-chat, edited, deleted and forgotten messages;
+- preguntas sin responder skipping answered (by reply or quick follow-up),
+  short, edited, deleted, forgotten and opted-out questions, silent on a quiet day;
+- tal día como hoy: a clean empty state under a year of data, never a pruned or
+  forgotten message, 29 February handled, and the same pick all day;
 - wrapped for a month, a year and a sparse group, never quoting a pruned or
   forgotten message, pairing only on mutual replies, and working with the LLM off;
 - quests: rewarded once per week however often they are seen or closed,
   computed with the message text gone, ignoring spam and self-replies, and
   never assigned to someone who left progression;
+- hall of fame: capped day records, no raw message count, the monologue
+  only for opted-in members, activity records surviving text retention, and a
+  deleted, edited, forgotten or opted-out message never coming back;
 - monologues: no callout without opt-in, one per monologue, cooldowns, flat
   chats skipped and ingest never blocked; the roast's sub-cap refusing before
   any provider call, its spend in `/estado`, and the canned fallback.

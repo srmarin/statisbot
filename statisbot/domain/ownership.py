@@ -118,6 +118,36 @@ TABLES: tuple[TablePolicy, ...] = (
         retention=Retention.CONTENT,
     ),
     TablePolicy(
+        name="quedada_rsvps",
+        # A member's answer to the open plan. Closing the plan deletes every
+        # RSVP, and the plan horizon is shorter than the 90-day ledger floor,
+        # so retention only ever catches an orphan.
+        owner_columns=("user_id",),
+        date_column="updated_at",
+        date_kind=DateKind.TIMESTAMP,
+        retention=Retention.LEDGER,
+    ),
+    TablePolicy(
+        name="quedadas",
+        # The plan belongs to the group: /forget nulls the creator and the
+        # plan survives. Its place is typed text, so a past plan ages out with
+        # the messages; a future one is never older than the cutoff.
+        reference_columns=("creator_user_id",),
+        date_column="starts_at",
+        date_kind=DateKind.TIMESTAMP,
+        retention=Retention.CONTENT,
+    ),
+    TablePolicy(
+        name="reminders",
+        # The text a member asked to be reminded of. Delivery and cancel
+        # delete the row; /forget deletes it; retention prunes anything whose
+        # due date is older than the message window.
+        owner_columns=("user_id",),
+        date_column="due_at",
+        date_kind=DateKind.TIMESTAMP,
+        retention=Retention.CONTENT,
+    ),
+    TablePolicy(
         name="users",
         owner_columns=("user_id",),
         date_column="last_seen",

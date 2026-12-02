@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -177,6 +177,39 @@ class TelegramConfig(BaseModel):
     admin_user_ids: set[int] = Field(default_factory=set)
 
 
+class BitsConfig(BaseModel):
+    """Small recurring bits (#20). Each one switches off on its own."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # /mapa [semana|mes]: weekday x hour heatmap PNG from the activity ledger.
+    heatmap: bool = True
+    # The weekly report's "palabra de la semana" block and /palabra.
+    word_of_week: bool = True
+    # Modo silencio is opt-in per chat: only these chats (which must also be
+    # allowlisted) get the "¿estáis muertos?" nudge. Empty disables it.
+    silence_chat_ids: set[int] = Field(default_factory=set)
+    # Waking hours of silence before the nudge; night hours do not count.
+    silence_hours: float = 8.0
+    # Local waking window [wake, sleep): silence is only measured and the
+    # nudge only posted inside it.
+    silence_wake_hour: int = 10
+    silence_sleep_hour: int = 23
+
+    @field_validator("silence_hours")
+    @classmethod
+    def _positive_hours(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("silence_hours must be positive")
+        return value
+
+    @model_validator(mode="after")
+    def _waking_window(self) -> BitsConfig:
+        if not 0 <= self.silence_wake_hour < self.silence_sleep_hour <= 24:
+            raise ValueError("need 0 <= silence_wake_hour < silence_sleep_hour <= 24")
+        return self
+
+
 class Settings(BaseSettings):
     """Root settings object. Load it with :func:`load_settings`; constructing it
     directly is only for tests."""
@@ -194,6 +227,7 @@ class Settings(BaseSettings):
     app: AppConfig = Field(default_factory=AppConfig)
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    bits: BitsConfig = Field(default_factory=BitsConfig)
 
     @classmethod
     def settings_customise_sources(

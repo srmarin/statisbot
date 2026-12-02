@@ -33,6 +33,8 @@ from telegram.ext import (
 from statisbot.config import Settings
 from statisbot.context import AppContext
 from statisbot.handlers import Handlers, build_handlers
+from statisbot.handlers.bits import silence_chat_ids
+from statisbot.handlers.quedadas import CALLBACK_PATTERN as QUEDADA_CALLBACK_PATTERN
 from statisbot.health import write_heartbeat
 from statisbot.services.editions import EDITION_HOUR
 
@@ -47,6 +49,10 @@ ALLOWED_UPDATES = [Update.MESSAGE, Update.EDITED_MESSAGE, Update.CALLBACK_QUERY]
 # Commands are handled by CommandHandler, and status updates (joins, pins,
 # title changes) are not conversation. The ingester also rejects kind=OTHER.
 MESSAGE_FILTER = filters.UpdateType.MESSAGE & ~filters.COMMAND & ~filters.StatusUpdate.ALL
+
+# How often modo silencio looks for quiet chats. The claim in job_runs is what
+# limits it to one nudge per quiet period, not this interval.
+SILENCE_CHECK_SECONDS = 15 * 60
 
 ERROR_TEXT = (
     "Ups, algo se ha roto por dentro. Ya está apuntado en el log. Prueba otra vez en un rato."
@@ -108,10 +114,19 @@ def _register_handlers(application: TelegramApp, handlers: Handlers) -> None:
     application.add_handler(CommandHandler("estado", handlers.admin.status))
     application.add_handler(CommandHandler("rachas", handlers.streaks.streaks))
     application.add_handler(CommandHandler("momento", handlers.moments.moment))
+    application.add_handler(CommandHandler("taldia", handlers.moments.on_this_day))
     application.add_handler(CommandHandler("planta", handlers.plants.plant))
     application.add_handler(CommandHandler("jardin", handlers.plants.garden))
     application.add_handler(CommandHandler("wrapped", handlers.wrapped.wrapped))
     application.add_handler(CommandHandler(["misiones", "mision"], handlers.quests.quests))
+    application.add_handler(CommandHandler("preguntas", handlers.questions.questions))
+    application.add_handler(CommandHandler("sorteo", handlers.raffle.raffle))
+    application.add_handler(CommandHandler("quedada", handlers.quedadas.quedada))
+    application.add_handler(CommandHandler("recordatorio", handlers.reminders.remind))
+    application.add_handler(CommandHandler("recordatorios", handlers.reminders.pending))
+    application.add_handler(CommandHandler(["hall", "records"], handlers.hall.hall))
+    application.add_handler(CommandHandler(["mapa", "heatmap"], handlers.bits.heatmap))
+    application.add_handler(CommandHandler("palabra", handlers.bits.word))
 
     application.add_handler(CallbackQueryHandler(handlers.summary.callback, pattern=r"^sum:"))
     application.add_handler(
@@ -122,6 +137,11 @@ def _register_handlers(application: TelegramApp, handlers: Handlers) -> None:
             handlers.privacy.progression_callback,
             pattern=r"^progress:",
         )
+    )
+    application.add_handler(CallbackQueryHandler(handlers.reminders.callback, pattern=r"^rem:"))
+
+    application.add_handler(
+        CallbackQueryHandler(handlers.quedadas.callback, pattern=QUEDADA_CALLBACK_PATTERN)
     )
 
     application.add_handler(MessageHandler(MESSAGE_FILTER, handlers.ingest.message))
@@ -156,6 +176,14 @@ def _schedule_jobs(application: TelegramApp, settings: Settings, runner: Handler
     # Five seconds after startup, then every minute: frequent enough that a
     # three-minute health grace period catches a wedged loop.
     queue.run_repeating(publish_heartbeat, interval=60, first=5, name="heartbeat")
+
+    # /quedada: reminders and final headcounts. State lives in the database
+    # (claimed with a guarded UPDATE), so the job is restart-safe and a missed
+    # tick is simply picked up by the next one.
+    queue.run_repeating(runner.quedadas.tick, interval=60, first=10, name="quedada_tick")
+    # One-off reminders (/recordatorio): the database is the schedule, so one
+    # repeating tick delivers whatever is due, including after a restart.
+    queue.run_repeating(runner.reminders.due, interval=60, first=15, name="reminders_due")
 
     tz = ZoneInfo(settings.app.tz)
     # Five seconds past midnight: the previous day is over, including 23:59.
@@ -195,6 +223,15 @@ def _schedule_jobs(application: TelegramApp, settings: Settings, runner: Handler
         time=dt_time(EDITION_HOUR, 0, tzinfo=tz),
         name="daily_edition",
     )
+
+    # Modo silencio is opt-in per chat: no job at all unless a chat asked.
+    if silence_chat_ids(settings):
+        queue.run_repeating(
+            runner.bits.silence,
+            interval=SILENCE_CHECK_SECONDS,
+            first=SILENCE_CHECK_SECONDS,
+            name="silence_check",
+        )
 
     # Maintenance runs after the daily digest, in local time.
     queue.run_daily(runner.jobs.refresh_catalog, time=dt_time(4, 10, tzinfo=tz), name="catalog")

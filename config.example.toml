@@ -51,3 +51,18 @@ max_price_in_per_m = 0.10
 [llm.roles.smart]
 min_context = 128000
 max_price_in_per_m = 0.50
+
+[bits]
+# Small recurring bits. Each one turns off without touching the others.
+# /mapa [semana|mes]: weekday x hour heatmap of the group's activity.
+heatmap = true
+# "Palabra de la semana" in the Monday report, and /palabra on demand.
+word_of_week = true
+# Modo silencio is opt-in: list the (allowlisted) chats that want a nudge, an
+# old quote or a "¿estáis muertos?", after silence_hours of waking-hours
+# silence. Once per quiet period; it resets when someone writes. Empty = off.
+silence_chat_ids = []
+silence_hours = 8
+# Local waking window [wake, sleep): night hours never count as silence.
+silence_wake_hour = 10
+silence_sleep_hour = 23

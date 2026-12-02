@@ -21,6 +21,7 @@ jokes opt-in:
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -76,6 +77,49 @@ class _ChatState:
     run: _Run | None = None
     last_callout: datetime | None = None
     member_callouts: dict[int, datetime] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class MonologueRun:
+    """One maximal run of consecutive messages by a single member.
+
+    ``first`` is the position of the run's first message in the input, so a
+    caller can look up whatever it kept alongside (a message id, a local date).
+    """
+
+    user_id: int
+    count: int
+    started_at: datetime
+    last_at: datetime
+    first: int
+
+
+def monologue_runs(
+    messages: Iterable[tuple[int, datetime]],
+    rules: MonologueRules = DEFAULT_RULES,
+) -> Iterator[MonologueRun]:
+    """Every run in a chronological ``(user_id, at)`` history, short ones too.
+
+    The same definition the tracker applies live: one member, nobody else in
+    between, each message within ``max_gap`` of the previous one. Callers that
+    want monologues only keep runs of at least ``rules.threshold``.
+    """
+    run: MonologueRun | None = None
+    for index, (user_id, at) in enumerate(messages):
+        if run is not None and run.user_id == user_id and at - run.last_at <= rules.max_gap:
+            run = MonologueRun(
+                user_id=user_id,
+                count=run.count + 1,
+                started_at=run.started_at,
+                last_at=max(run.last_at, at),
+                first=run.first,
+            )
+            continue
+        if run is not None:
+            yield run
+        run = MonologueRun(user_id=user_id, count=1, started_at=at, last_at=at, first=index)
+    if run is not None:
+        yield run
 
 
 class MonologueTracker:

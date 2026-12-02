@@ -100,6 +100,12 @@ puras y tests.
   borra. `/estado` muestra lo gastado en roasts.
 - Momento del día: la edición de las 21:00 cita el mensaje con más respuestas
   del chat (mínimo 2), sin mencionar a nadie; `/momento [hoy|ayer]` a demanda.
+- Tal día como hoy: `/taldia` y la edición de las 21:00 rescatan un mensaje de
+  la misma fecha hace un año (el 29 de febrero mira el 28). Gana el más
+  respondido; si no lo hay, uno elegido con semilla de chat y fecha, estable
+  todo el día. Solo mientras la retención lo conserve, nunca uno borrado,
+  editado, olvidado o de alguien sin consentimiento. Sin tabla nueva; si no hay
+  nada, la edición calla.
 - La planta del grupo: `/planta` dibuja tu planta y `/jardin` el jardín del
   grupo (como mucho 12 plantas). Crece un punto por día activo y dos con racha
   de 3 días o más; nunca decrece mientras haya datos. Tras `plant_wilt_days`
@@ -114,6 +120,63 @@ puras y tests.
   texto solo cubre los mensajes que la retención conserva, y el resumen dice qué
   fechas abarca cada parte. Sin tabla nueva y sin LLM: nunca cita un mensaje
   borrado, editado u olvidado.
+- Preguntas sin responder: la edición de las 21:00 rescata hasta 3 preguntas
+  (terminan en `?` o llevan `¿`) que llevan 3 horas o más sin respuesta, con
+  la cita, el nombre visible sin mención y, en supergrupos, el enlace al
+  mensaje; `/preguntas` las muestra a demanda. Cuenta como respondida la que
+  recibe una respuesta de otra persona o la que otro miembro contesta sin
+  citar en los 5 minutos siguientes. Nunca cita mensajes borrados, editados,
+  olvidados ni de quien se ha dado de baja. Sin tabla nueva y sin LLM.
+- `/sorteo [@a @b ...] [sin mí] [cruel]`: sortea entre los mencionados (por
+  @usuario o mención de texto) o, sin nombres, entre quienes escribieron en los
+  últimos 14 días. Nunca entran bots ni quien hizo `/forget` o `/progreso off`;
+  `sin mí` (o `-yo`) deja fuera a quien lo pide. Por defecto todos tienen la
+  misma probabilidad; el modo `cruel`, indicado en el mensaje, da una papeleta
+  más por cada día sin escribir. Un solo mensaje y nada se guarda.
+- Quedadas: `/quedada sábado 21:00 en el bar de Pepe` monta un plan (acepta
+  `hoy`, `mañana`, `pasado mañana`, días de la semana y `dd/mm`, en la zona
+  horaria configurada; rechaza fechas pasadas y a más de 60 días). Una quedada
+  abierta por chat, botones Voy / Quizá / No voy con el recuento al momento y
+  cuenta atrás, recordatorio dos horas antes y recuento final al empezar. Quien
+  la monta (o un admin) puede `/quedada cerrar` o `/quedada cancelar`. El
+  trabajo `quedada_tick` corre cada minuto sin estado en memoria: reclama el
+  recordatorio en la base de datos antes de enviarlo, así sale una sola vez
+  aunque el bot se reinicie. Al cerrarse se guardan los totales y se borran
+  todas las respuestas; `/forget` borra la tuya (esquema v12: `quedadas` y
+  `quedada_rsvps`).
+- Recordatorios: `/recordatorio 2h comprar hielo` (también `30m`, `1d`,
+  `1h30m`, `18:30`, `mañana 10:00`, `24/12 18:00` o `24/12/2027 18:00`) avisa
+  en el grupo mencionando solo a quien lo pidió. Se rechazan fechas pasadas y
+  horizontes de más de un año; como mucho 5 pendientes por persona y 20 por
+  grupo. `/recordatorios` los lista y deja cancelar los tuyos (los
+  administradores, todos). Se guardan en `reminders` (esquema v13) y un
+  trabajo cada minuto los reclama antes de enviarlos y los borra al
+  entregarlos, así un reinicio no los pierde y un reintento no los duplica. Si
+  el envío falla se reintenta hasta 3 veces y luego se descarta; con más de
+  12 horas de retraso se descarta sin enviar. `/forget` borra los tuyos.
+- Salón de la fama: `/hall` (o `/records`) muestra el mensaje más largo, más
+  respuestas recibidas en un día, la hora más intempestiva, más stickers en un
+  día y el monólogo más largo (solo con `/bromas on`, con la misma definición
+  que el detector), cada uno con quién, cuánto y cuándo. Sin tabla nueva: se
+  calcula al pedirlo. Los récords de actividad salen del registro de actividad
+  y sobreviven a la retención del texto; el del mensaje más largo solo mira los
+  mensajes guardados, enseña la longitud y nunca el texto, e ignora los
+  borrados, editados, olvidados y los de quien hizo `/progreso off`. Tope de
+  100 por día y ningún récord es un simple recuento de mensajes.
+- Pequeños fijos recurrentes, cada uno se apaga por separado en `[bits]`:
+  - Mapa de calor: `/mapa [semana|mes]` dibuja un PNG de día de la semana ×
+    hora con los últimos 7 o 30 días del registro de actividad (`heatmap`).
+  - Palabra de la semana: el informe del lunes incluye la palabra más repetida
+    de la semana y `/palabra` la da en curso (`word_of_week`). Usa la misma
+    tokenización que Wrapped, ahora en `domain/words.py`: sin palabras vacías,
+    enlaces, menciones, comandos ni risas, y cada mensaje cuenta una vez.
+  - Modo silencio: solo en los chats de `silence_chat_ids`, tras
+    `silence_hours` horas de silencio en horario despierto (10:00–23:00 por
+    defecto) el bot rescata una cita antigua o pregunta «¿estáis muertos?».
+    Una vez por silencio: el periodo se identifica por el último mensaje y se
+    reclama en `job_runs`, así que ni un reinicio lo repite y se rearma en
+    cuanto alguien escribe. Nunca cita mensajes editados, borrados, olvidados
+    ni de quien se dio de baja. Sin tabla nueva.
 - `/resumen` se genera en segundo plano, con deadline, para no bloquear el bot.
 - División de mensajes largos por UTF-16, así un emoji no se parte en dos.
 - Healthcheck con heartbeat de 60 s y `getMe` de Telegram; el compose da 120 s

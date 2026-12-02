@@ -6,7 +6,7 @@ Two sources with different lifetimes feed it:
   the text-free activity ledger and its daily rollup, so they cover the whole
   period unless ``stats_retention_days`` pruned it;
 - text-based metrics (words, longest thread, most-replied message) read stored
-  messages, so they only cover what ``retention_days`` still keeps.
+  messages (words are tokenised by :mod:`statisbot.domain.words`), so they only cover what ``retention_days`` still keeps.
 
 The recap says which window each part covers. Nothing here reads the clock,
 the database or an LLM.
@@ -14,7 +14,6 @@ the database or an LLM.
 
 from __future__ import annotations
 
-import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -28,12 +27,9 @@ from statisbot.domain.models import Message, MessageKind
 DAILY_CAP = 100
 TOP_MEMBERS = 3
 TOP_HOURS = 3
-TOP_WORDS = 5
 # Each member of the pair must have replied to the other at least this often.
 MIN_MUTUAL_REPLIES = 2
 MIN_THREAD = 3
-MIN_WORD_LENGTH = 3
-MIN_WORD_COUNT = 2
 
 MONTHS_ES = (
     "enero",
@@ -228,55 +224,6 @@ def find_couple(
 
 
 # -- text-based metrics --------------------------------------------------------
-
-_NOISE_RE = re.compile(r"https?://\S+|www\.\S+|[@/#]\w+")
-_WORD_RE = re.compile(r"[^\W\d_]+")
-_LAUGH_RE = re.compile(r"^(?:(?:j+[aeiou]+){2,}j*|(?:h+a+){2,}h*)$")
-LAUGH = "jajaja"
-
-_STOPWORDS_TEXT = """
-    a al algo algun alguna algunas alguno algunos ahi ahí alli allí ante antes
-    aqui aquí asi así aun aún aunque bien cada casi como cómo con contra cual
-    cuál cuales cuando cuándo cuanto de del desde donde dónde dos el él ella
-    ellas ellos en entre era eran eres es esa esas ese eso esos esta está
-    estaba estado estamos estan están estar estas estás este esto estos estoy
-    fue fueron ha había habia han has hasta hay haya he hemos hoy la las le les
-    lo los luego mas más me mi mis mismo mucho muy nada ni no nos nosotros o
-    os otra otro para pero poco por porque pues que qué quien quién se sea ser
-    si sí sido sin sobre solo sólo son su sus tal también tambien te tenemos
-    tener tengo ti tiene tienen todo todos tu tú tus un una uno unos unas usted
-    va vamos van voy vos ya yo
-    xd jeje jiji ok vale bueno sea tmb
-    the and you that this for are with
-"""
-STOPWORDS = frozenset(_STOPWORDS_TEXT.split())
-
-
-def words_of(text: str) -> set[str]:
-    """Distinct countable words in one message, casefolded, laughs folded."""
-    cleaned = _NOISE_RE.sub(" ", text)
-    found: set[str] = set()
-    for raw in _WORD_RE.findall(cleaned):
-        word = raw.casefold()
-        if _LAUGH_RE.match(word):
-            found.add(LAUGH)
-            continue
-        if len(word) < MIN_WORD_LENGTH or word in STOPWORDS:
-            continue
-        found.add(word)
-    return found
-
-
-def top_words(texts: Iterable[str], limit: int = TOP_WORDS) -> tuple[tuple[str, int], ...]:
-    """Most used words, counted once per message so a flood cannot win."""
-    counts: Counter[str] = Counter()
-    for text in texts:
-        counts.update(words_of(text))
-    ranked = sorted(
-        ((word, count) for word, count in counts.items() if count >= MIN_WORD_COUNT),
-        key=lambda item: (-item[1], item[0]),
-    )
-    return tuple(ranked[:limit])
 
 
 @dataclass(frozen=True, slots=True)

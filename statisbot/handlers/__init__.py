@@ -10,15 +10,21 @@ from dataclasses import dataclass
 
 from statisbot.context import AppContext
 from statisbot.handlers.admin import AdminHandlers
+from statisbot.handlers.bits import BitsHandlers
 from statisbot.handlers.charts import ChartHandlers
 from statisbot.handlers.duels import DuelHandlers
+from statisbot.handlers.hall import HallHandlers
 from statisbot.handlers.ingest import IngestHandlers
 from statisbot.handlers.jobs import JobRunner
 from statisbot.handlers.misc import MiscHandlers
 from statisbot.handlers.moments import MomentHandlers
 from statisbot.handlers.plants import PlantHandlers
 from statisbot.handlers.privacy import PrivacyHandlers
+from statisbot.handlers.quedadas import QuedadaHandlers
+from statisbot.handlers.questions import QuestionHandlers
 from statisbot.handlers.quests import QuestHandlers
+from statisbot.handlers.raffle import RaffleHandlers
+from statisbot.handlers.reminders import ReminderHandlers
 from statisbot.handlers.stats import StatsHandlers
 from statisbot.handlers.streaks import StreakHandlers
 from statisbot.handlers.summary import SummaryHandlers
@@ -43,6 +49,12 @@ class Handlers:
     plants: PlantHandlers
     wrapped: WrappedHandlers
     quests: QuestHandlers
+    questions: QuestionHandlers
+    raffle: RaffleHandlers
+    quedadas: QuedadaHandlers
+    reminders: ReminderHandlers
+    hall: HallHandlers
+    bits: BitsHandlers
 
 
 def build_handlers(app: AppContext) -> Handlers:
@@ -62,4 +74,10 @@ def build_handlers(app: AppContext) -> Handlers:
         plants=PlantHandlers(app),
         wrapped=WrappedHandlers(app),
         quests=QuestHandlers(app),
+        questions=QuestionHandlers(app),
+        raffle=RaffleHandlers(app),
+        quedadas=QuedadaHandlers(app),
+        reminders=ReminderHandlers(app),
+        hall=HallHandlers(app),
+        bits=BitsHandlers(app),
     )
