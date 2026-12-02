@@ -37,7 +37,20 @@ def test_application_registers_callbacks_and_commands() -> None:
         if isinstance(handler, CommandHandler)
         for command in handler.commands
     }
-    assert {"stats", "semana", "resumen", "grafica", "top", "forget", "progreso"} <= commands
+    assert {
+        "stats",
+        "semana",
+        "resumen",
+        "grafica",
+        "top",
+        "forget",
+        "progreso",
+        "rachas",
+        "momento",
+        "apodos",
+        "bromas",
+        "duelo",
+    } <= commands
 
 
 def test_scheduled_jobs_are_registered() -> None:
@@ -48,9 +61,11 @@ def test_scheduled_jobs_are_registered() -> None:
         "heartbeat",
         "daily_digest",
         "weekly_digest",
+        "weekly_duel",
         "catalog",
         "retention",
         "backup",
+        "daily_edition",
     }
 
     # The healthcheck allows 180s of silence; a minute between stamps leaves
@@ -64,6 +79,13 @@ def test_scheduled_jobs_are_registered() -> None:
     assert "hour='0'" in weekly
     assert "minute='0'" in weekly
     assert "second='5'" in weekly
+
+    edition = str(jobs["daily_edition"].trigger)
+    assert "hour='21'" in edition
+    assert "minute='0'" in edition
+    duel = str(jobs["weekly_duel"].trigger)
+    assert "day_of_week='mon'" in duel
+    assert "second='10'" in duel
 
     # Five seconds past midnight, so the previous day ends at 23:59:59.
     daily = str(jobs["daily_digest"].trigger)

@@ -68,13 +68,20 @@ def day_report(stats: DayStats) -> str:
     return "\n".join(lines)
 
 
-def week_report(stats: RangeStats) -> str:
+def week_report(stats: RangeStats, *, sections: Sequence[str] = ()) -> str:
+    """Weekly report. ``sections`` are extra blocks placed before the sign-off."""
+    extras = [line for section in sections for line in ("", section)]
     if stats.total == 0:
-        return (
-            f"💬 <b>Resumen del chat semanal</b> 💬\n"
-            f"📅 <b>{format_date_range(stats.start, stats.end)}</b>\n\n"
-            "Semana de silencio absoluto. 🤐\n\n"
-            "¡Que el ritmo no pare!"
+        return "\n".join(
+            [
+                "💬 <b>Resumen del chat semanal</b> 💬",
+                f"📅 <b>{format_date_range(stats.start, stats.end)}</b>",
+                "",
+                "Semana de silencio absoluto. 🤐",
+                *extras,
+                "",
+                "¡Que el ritmo no pare!",
+            ]
         )
 
     days = len(stats.per_day)
@@ -104,7 +111,7 @@ def week_report(stats: RangeStats) -> str:
     lines += ["", "<b>Por día</b>", *day_lines]
     lines += ["", "<b>Por hora</b>", *_hour_lines(stats)]
     lines += ["", "<b>Top de la semana</b>", *_ranking_lines(stats.per_user)]
-    lines += ["", "¡Que el ritmo no pare!"]
+    lines += [*extras, "", "¡Que el ritmo no pare!"]
     return "\n".join(lines)
 
 
@@ -194,10 +201,16 @@ def privacy_text(
         "quién habla, a qué hora y de qué, más el texto para los resúmenes.\n\n"
         f"{retention}\n"
         f"{stats_retention}\n"
+        "Los apodos semanales (quién ganó cada uno, sin texto) se guardan con "
+        "los metadatos de actividad y caducan con ellos.\n"
         "No guardo tu número de teléfono ni tu foto de perfil.\n\n"
         f"{provider}\n\n"
+        "Los duelos semanales guardan con quién te ha tocado cada semana y el "
+        "desglose de tu puntuación (solo identificadores y números, nunca texto). "
+        "Siguen la misma retención que los metadatos de actividad.\n\n"
         "Puedes desactivar el progreso con /progreso off: borra tus metadatos de "
-        "progreso y deja de registrarlos; tus mensajes siguen guardados.\n\n"
+        "progreso y tus duelos, te saca de los próximos emparejamientos y deja de "
+        "registrarlos; tus mensajes siguen guardados.\n\n"
         "Si quieres que borre todo lo tuyo, incluidos mensajes, metadatos, "
         "preferencias y copias de seguridad, usa /forget."
     )
@@ -235,7 +248,7 @@ def progression_text(enabled: bool) -> str:
         "🎮 <b>Progreso</b>\n\n"
         f"Ahora mismo está {state}.\n\n"
         "Guardo metadatos de actividad (quién habla, cuándo y a quién responde) "
-        "sin el texto de los mensajes, para calcular rachas, monedas y demás. "
+        "sin el texto de los mensajes, para calcular rachas, duelos, monedas y demás. "
         "Se conservan aparte de los mensajes.\n\n"
         f"{action}\n"
         "Tus mensajes no se tocan; para borrarlo todo, usa /forget."
@@ -286,9 +299,14 @@ def help_text() -> str:
         "/resumen — resumen de un tramo del día\n"
         "/grafica [@quien] — gráfica de mensajes por hora\n"
         "/top [hoy|semana|todo] — ranking\n"
+        "/rachas — días seguidos escribiendo\n"
+        "/momento [hoy|ayer] — el mensaje más respondido del día\n"
+        "/duelo — tu duelo 1v1 de la semana y su marcador\n"
         "/all — mencionar a todo el grupo\n"
         "/privacidad — qué datos guardo\n"
         "/progreso [on|off] — activar o borrar tu progreso\n"
+        "/apodos — los apodos de la última semana\n"
+        "/bromas [on|off] — apuntarte a los apodos de broma\n"
         "/forget — borrar mis datos\n"
     )
 

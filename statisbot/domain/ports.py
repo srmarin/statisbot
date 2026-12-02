@@ -72,6 +72,8 @@ class UserStore(Protocol):
 
     async def resolve(self, chat_id: int, needle: str) -> tuple[int, str] | None: ...
 
+    async def names(self, chat_id: int, user_ids: Sequence[int]) -> dict[int, str]: ...
+
     async def handles(self, chat_id: int) -> tuple[str, ...]: ...
 
 
@@ -100,6 +102,8 @@ class PrefsStore(Protocol):
     ) -> None: ...
 
     async def all_for_user(self, chat_id: int, user_id: int) -> dict[str, str]: ...
+
+    async def users_with(self, chat_id: int, key: str, value: str) -> frozenset[int]: ...
 
     async def delete_user(self, chat_id: int, user_id: int) -> int: ...
 
@@ -148,6 +152,15 @@ class ActivityStore(Protocol):
         start: date,
         end: date,
     ) -> tuple[MemberActivity, ...]: ...
+
+    async def hour_counts(
+        self,
+        chat_id: int,
+        start: date,
+        end: date,
+        clock: ChatClock,
+        hours: frozenset[int],
+    ) -> dict[tuple[int, date], int]: ...
 
     async def ensure_ready(self, clock: ChatClock) -> None: ...
 

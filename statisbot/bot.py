@@ -34,6 +34,7 @@ from statisbot.config import Settings
 from statisbot.context import AppContext
 from statisbot.handlers import Handlers, build_handlers
 from statisbot.health import write_heartbeat
+from statisbot.services.editions import EDITION_HOUR
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +102,12 @@ def _register_handlers(application: TelegramApp, handlers: Handlers) -> None:
     application.add_handler(CommandHandler("privacidad", handlers.privacy.privacy))
     application.add_handler(CommandHandler("forget", handlers.privacy.forget))
     application.add_handler(CommandHandler(["progreso", "juego"], handlers.privacy.progression))
+    application.add_handler(CommandHandler("apodos", handlers.titles.titles))
+    application.add_handler(CommandHandler("bromas", handlers.titles.jokes))
+    application.add_handler(CommandHandler(["duelo", "duelos"], handlers.duels.duel))
     application.add_handler(CommandHandler("estado", handlers.admin.status))
+    application.add_handler(CommandHandler("rachas", handlers.streaks.streaks))
+    application.add_handler(CommandHandler("momento", handlers.moments.moment))
 
     application.add_handler(CallbackQueryHandler(handlers.summary.callback, pattern=r"^sum:"))
     application.add_handler(
@@ -159,6 +165,22 @@ def _schedule_jobs(application: TelegramApp, settings: Settings, runner: Handler
         # before most of the week it is supposed to report has happened.
         days=(1,),
         name="weekly_digest",
+    )
+    # Duels settle the week that just ended and draw the next one. Five
+    # seconds after the weekly digest so the two Monday posts keep their order.
+    queue.run_daily(
+        runner.jobs.duels,
+        time=dt_time(0, 0, 10, tzinfo=tz),
+        days=(1,),
+        name="weekly_duel",
+    )
+
+    # The daily edition: one evening post per chat, composed from sections
+    # registered in handlers/edition.py.
+    queue.run_daily(
+        runner.jobs.edition,
+        time=dt_time(EDITION_HOUR, 0, tzinfo=tz),
+        name="daily_edition",
     )
 
     # Maintenance runs after the daily digest, in local time.

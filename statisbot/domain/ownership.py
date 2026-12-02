@@ -83,6 +83,27 @@ TABLES: tuple[TablePolicy, ...] = (
         retention=Retention.STATS,
     ),
     TablePolicy(
+        name="weekly_titles",
+        owner_columns=("user_id",),
+        date_column="week_start",
+        retention=Retention.STATS,
+    ),
+    TablePolicy(
+        name="duel_weeks",
+        # No user column: the week itself is not personal. It ages out with
+        # the entries so retention never leaves an empty shell behind.
+        date_column="week_start",
+        retention=Retention.STATS,
+    ),
+    TablePolicy(
+        name="duel_entries",
+        owner_columns=("user_id",),
+        # The rival's row survives a member leaving; only the link is nulled.
+        reference_columns=("rival_user_id",),
+        date_column="week_start",
+        retention=Retention.STATS,
+    ),
+    TablePolicy(
         name="users",
         owner_columns=("user_id",),
         date_column="last_seen",

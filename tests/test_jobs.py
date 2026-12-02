@@ -48,6 +48,10 @@ class FixedClock:
     def week_start(self, day: date) -> date:
         return day - timedelta(days=day.weekday())
 
+    def local_parts(self, ts_utc: datetime) -> tuple[date, int]:
+        local = ts_utc.astimezone(MADRID)
+        return local.date(), local.hour
+
 
 class FakeBot:
     def __init__(self, *, fail: bool = False) -> None:

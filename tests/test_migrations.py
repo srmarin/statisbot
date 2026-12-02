@@ -127,7 +127,7 @@ async def test_v6_backfills_reply_target_chat_and_adds_prefs(
 
 
 async def test_v7_adds_activity_ledger_and_rollup(connection: aiosqlite.Connection) -> None:
-    assert await migrate(connection) == 7
+    assert await migrate(connection, target=7) == 7
     events = await table_columns(connection, "activity_events")
     assert {
         "chat_id",
@@ -147,6 +147,47 @@ async def test_v7_adds_activity_ledger_and_rollup(connection: aiosqlite.Connecti
     await connection.execute("PRAGMA user_version = 6")
     await connection.commit()
     assert await migrate(connection, target=7) == 7
+
+
+async def test_v8_adds_weekly_titles(connection: aiosqlite.Connection) -> None:
+    assert await migrate(connection, target=8) == 8
+    assert await table_columns(connection, "weekly_titles") == {
+        "chat_id",
+        "week_start",
+        "title",
+        "user_id",
+        "value",
+        "rules_version",
+        "awarded_at",
+    }
+
+    # Replaying v8 must be a no-op.
+    await connection.execute("PRAGMA user_version = 7")
+    await connection.commit()
+    assert await migrate(connection, target=8) == 8
+
+
+async def test_v9_adds_duel_tables(connection: aiosqlite.Connection) -> None:
+    assert await migrate(connection, target=9) == 9
+    weeks = await table_columns(connection, "duel_weeks")
+    assert {"chat_id", "week_start", "rules_version", "created_at", "settled_at"} <= weeks
+    entries = await table_columns(connection, "duel_entries")
+    assert {
+        "chat_id",
+        "week_start",
+        "user_id",
+        "match_no",
+        "rival_user_id",
+        "is_bye",
+        "outcome",
+        "score",
+        "capped_points",
+    } <= entries
+
+    # Replaying v9 must be a no-op.
+    await connection.execute("PRAGMA user_version = 8")
+    await connection.commit()
+    assert await migrate(connection, target=9) == 9
 
 
 async def test_half_applied_v3_recovers(connection: aiosqlite.Connection) -> None:

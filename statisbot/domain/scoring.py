@@ -16,7 +16,44 @@ from dataclasses import dataclass
 from statisbot.domain.activity import RESPONSE_BUCKET_KEYS, response_bucket
 from statisbot.domain.models import Message
 
-RULES_VERSION = 1
+RULES_VERSION = 2
+
+
+@dataclass(frozen=True, slots=True)
+class DuelRules:
+    """Weekly 1v1 duel weights. Conversation scores; raw volume does not.
+
+    Every component comes from ``member_daily_activity``. Points are summed per
+    local day and capped per day, so one frantic day cannot buy the week. The
+    streak bonus sits outside the daily cap because it is already bounded by
+    the length of the week.
+    """
+
+    reply_given_points: int
+    reply_received_points: int
+    # Points per reply *received*, by how fast it came: lt_1m ... gte_24h.
+    response_points: tuple[int, ...]
+    active_day_points: int
+    streak_points: int
+    daily_cap: int
+
+    def __post_init__(self) -> None:
+        if len(self.response_points) != len(RESPONSE_BUCKET_KEYS):
+            raise ValueError(
+                "response_points must have one entry per response bucket: "
+                f"{len(RESPONSE_BUCKET_KEYS)}"
+            )
+        values = (
+            self.reply_given_points,
+            self.reply_received_points,
+            self.active_day_points,
+            self.streak_points,
+            *self.response_points,
+        )
+        if any(value < 0 for value in values):
+            raise ValueError("points cannot be negative")
+        if self.daily_cap < 0:
+            raise ValueError("daily_cap cannot be negative")
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +62,8 @@ class ScoringRules:
     reply_points: int
     response_points: tuple[int, ...]
     daily_cap: int
+    # Added in v2. Older versions have no duel score and must not grow one.
+    duel: DuelRules | None = None
 
     def __post_init__(self) -> None:
         if len(self.response_points) != len(RESPONSE_BUCKET_KEYS):
@@ -45,7 +84,23 @@ RULES: dict[int, ScoringRules] = {
         # lt_1m, lt_5m, lt_15m, lt_1h, lt_6h, lt_24h, gte_24h
         response_points=(3, 2, 1, 1, 0, 0, 0),
         daily_cap=50,
-    )
+    ),
+    # v2 keeps every v1 weight and adds the weekly duel score.
+    2: ScoringRules(
+        version=2,
+        reply_points=1,
+        response_points=(3, 2, 1, 1, 0, 0, 0),
+        daily_cap=50,
+        duel=DuelRules(
+            reply_given_points=2,
+            reply_received_points=2,
+            # lt_1m, lt_5m, lt_15m, lt_1h, lt_6h, lt_24h, gte_24h
+            response_points=(3, 2, 1, 1, 0, 0, 0),
+            active_day_points=3,
+            streak_points=2,
+            daily_cap=40,
+        ),
+    ),
 }
 
 

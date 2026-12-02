@@ -15,9 +15,13 @@ Python 3.13, SQLite, python-telegram-bot, OpenRouter.
 | `/resumen` | pick a window: last hour, last 3 hours, today, yesterday |
 | `/grafica [@quien]` | hourly bar chart, PNG |
 | `/top [hoy\|semana\|todo]` | leaderboard |
+| `/rachas` | consecutive-day streaks: current 🔥, best and last active day |
+| `/duelo` | this week's 1v1 duel and its score breakdown (alias `/duelos`) |
 | `/all` | mention everyone the bot has seen |
 | `/privacidad` | what is stored and for how long |
 | `/progreso [on\|off]` | delete my progression metadata or re-enable recording (alias `/juego`) |
+| `/apodos` | last week's titles: El Búho, El Notario, El Relojero, El Pegamento, El Fantasma |
+| `/bromas [on\|off]` | opt in to joke titles such as El Fantasma (off by default) |
 | `/forget` | delete everything of mine, including messages and backups |
 | `/estado` | admin: timezone, retention, catalog and LLM spend |
 
@@ -27,9 +31,11 @@ Scheduled work, all in the configured timezone:
 |---|---|
 | 00:00:05 daily | daily report for the completed day |
 | 00:00:05 Monday | weekly report for the completed Monday–Sunday week |
+| 00:00:10 Monday | duels: settle last week, crown the winners, draw this week's 1v1 pairings |
 | 04:10 | refresh the OpenRouter model catalog |
 | 04:20 | retention: messages/edits at `retention_days`; progression at `stats_retention_days` when configured; 90-day ledger floor |
 | 04:30 | daily backup; keeps 14 daily snapshots and 2 pre-migration copies per schema version |
+| 21:00 | daily edition: one evening post per chat composed from sections (streaks and momento del día); catches up the same evening only |
 
 ## Why the rewrite
 
@@ -129,6 +135,15 @@ independently (unset means keep indefinitely). `/progreso off` deletes a
 member's progression in that chat, stops future recording and scrubs the
 progression tables from backups; messages are untouched.
 
+Weekly duels pair members active in the previous 14 days at random (one bye
+for an odd count) and score them from `member_daily_activity`: replies given,
+replies received, how fast those replies came, active days and the longest
+streak, capped per day. Message count never scores by itself. The week and its
+pairings are stored in `duel_weeks`/`duel_entries` before the announcement, so
+a restart cannot reshuffle them, and each week pins the `rules_version` it is
+scored with. Settlement happens only on the Monday right after the week; a
+missed Monday is not caught up, so nobody is crowned late.
+
 `local_date` and `local_hour` are the columns the daily, weekly, top and chart queries use. On a DST day
 the local day is 23 or 25 hours long; reports filter on those columns, and only
 the relative `/resumen` windows build a UTC range (`ChatClock.day_bounds_utc`)
@@ -221,7 +236,7 @@ snapshot.
 
 ## Tests
 
-`make check` runs 304 tests in about a second. The interesting ones:
+`make check` runs 389 tests in about a second. The interesting ones:
 
 - both DST transitions, and the 23/25-hour days they produce;
 - local midnight boundaries (a 23:30 UTC message belongs to the next local day);
@@ -233,7 +248,15 @@ snapshot.
   changes, and `/progreso off` deleting only one chat's progression;
 - the scheduler computing and persisting before sending, releasing on a failed
   send, and the weekly Tuesday catch-up targeting the completed week;
-- scoring rules staying versioned, capped and deterministic.
+- scoring rules staying versioned, capped and deterministic;
+- duels: a 100-message monologue losing to a real conversation, one bye for an
+  odd count, a restart keeping the pairings, a missed Monday never crowning
+  late, and `/progreso off` removing a member's duel history;
+- streaks surviving DST days and timezone changes, "racha rota" said once,
+  and the evening nudge capped per chat;
+- apodos: stable ties, one title per member, El Fantasma only for opted-in
+  members, and stored awards surviving retention and timezone changes;
+- momento del día ignoring cross-chat, edited, deleted and forgotten messages.
 
 ## Limitations
 

@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 
 TELEGRAM_BUDGET = 4_096
 
+# Local hour of the daily edition. Sections word things for the evening ("aún
+# no has escrito hoy"), so a catch-up must never deliver it in the morning.
+EDITION_HOUR = 21
+
 
 @dataclass(frozen=True, slots=True)
 class EditionContext:
@@ -82,7 +86,12 @@ class EditionComposer:
 
 
 class EditionTask:
-    """Daily edition at 21:00; no sections are registered yet."""
+    """Daily edition at 21:00 local, one post per chat per day.
+
+    Catch-up only covers today and only from 21:00 on: a restart at 23:00
+    still delivers tonight's edition, but a missed edition is never replayed
+    the next morning, when "today" would mean a different day.
+    """
 
     name = "edition"
     catch_up = CatchUp(mode=CatchUpMode.LATEST)
@@ -98,6 +107,8 @@ class EditionTask:
         *,
         catch_up: bool,
     ) -> Sequence[date]:
+        if catch_up and clock.local_parts(now)[1] < EDITION_HOUR:
+            return []
         return [clock.today()]
 
     def period_end(self, period: date) -> date:

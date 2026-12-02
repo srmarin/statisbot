@@ -345,6 +345,38 @@ class ActivityRepository:
             for row in rows
         )
 
+    async def hour_counts(
+        self,
+        chat_id: int,
+        start: date,
+        end: date,
+        clock: ChatClock,
+        hours: frozenset[int],
+    ) -> dict[tuple[int, date], int]:
+        """Messages per ``(user_id, local_date)`` sent in the given local hours.
+
+        The rollup has no per-hour counter, so this reads the ledger and
+        localises ``ts_utc`` with the current clock. Like the rollup, it follows
+        a timezone change and outlives message retention.
+        """
+        lower, _ = clock.day_bounds_utc(start)
+        _, upper = clock.day_bounds_utc(end)
+        rows = await self._db.fetchall(
+            """
+            SELECT user_id, ts_utc FROM activity_events
+            WHERE chat_id = ? AND ts_utc >= ? AND ts_utc < ?
+            """,
+            (chat_id, iso_utc(lower), iso_utc(upper)),
+        )
+        counts: dict[tuple[int, date], int] = {}
+        for row in rows:
+            local_date, local_hour = clock.local_parts(parse_iso_utc(str(row["ts_utc"])))
+            if local_hour not in hours or not start <= local_date <= end:
+                continue
+            key = (int(row["user_id"]), local_date)
+            counts[key] = counts.get(key, 0) + 1
+        return counts
+
     async def count_events(self, chat_id: int | None = None) -> int:
         if chat_id is None:
             value = await self._db.scalar("SELECT COUNT(*) FROM activity_events")

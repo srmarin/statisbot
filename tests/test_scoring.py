@@ -6,10 +6,12 @@ from datetime import UTC, datetime
 
 import pytest
 
+from statisbot.domain.duels import duel_rules
 from statisbot.domain.models import MessageKind
 from statisbot.domain.scoring import (
     RULES,
     RULES_VERSION,
+    DuelRules,
     ScoreEntry,
     ScoringRules,
     apply_daily_cap,
@@ -24,8 +26,9 @@ NOW = datetime(2026, 6, 1, 10, tzinfo=UTC)
 
 
 def test_rules_are_versioned_and_unknown_versions_fail() -> None:
-    assert RULES_VERSION == 1
+    assert RULES_VERSION == 2
     assert rules_for(1) is RULES[1]
+    assert rules_for(2) is RULES[2]
     with pytest.raises(ValueError, match="unknown scoring rules version"):
         rules_for(99)
 
@@ -118,3 +121,38 @@ def test_rank_breaks_ties_deterministically() -> None:
     ranked = rank(entries)
 
     assert [entry.user_id for entry in ranked] == [4, 1, 2, 3]
+
+
+def test_duel_score_is_added_without_rewriting_older_rules() -> None:
+    v1, v2 = rules_for(1), rules_for(2)
+
+    assert v1.duel is None
+    assert v2.duel is not None
+    assert (v2.reply_points, v2.response_points, v2.daily_cap) == (
+        v1.reply_points,
+        v1.response_points,
+        v1.daily_cap,
+    )
+    with pytest.raises(ValueError, match="no duel score"):
+        duel_rules(1)
+
+
+def test_duel_rules_are_validated() -> None:
+    with pytest.raises(ValueError, match="one entry per response bucket"):
+        DuelRules(
+            reply_given_points=1,
+            reply_received_points=1,
+            response_points=(1,),
+            active_day_points=1,
+            streak_points=1,
+            daily_cap=10,
+        )
+    with pytest.raises(ValueError, match="cannot be negative"):
+        DuelRules(
+            reply_given_points=-1,
+            reply_received_points=1,
+            response_points=(0,) * 7,
+            active_day_points=1,
+            streak_points=1,
+            daily_cap=10,
+        )

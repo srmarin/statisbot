@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from statisbot.config import Settings
 from statisbot.db.activity import ACTIVITY_ROLLUP_META, ActivityRepository
 from statisbot.db.connection import Database
+from statisbot.db.duels import DuelRepository
 from statisbot.db.repositories import (
     JobRunRepository,
     MessageRepository,
@@ -33,6 +34,7 @@ from statisbot.domain.ports import (
 )
 from statisbot.domain.time import ChatClock, parse_iso_utc
 from statisbot.services.catalog import ModelCatalog
+from statisbot.services.duels import DuelService
 from statisbot.services.llm import LLMGateway, OpenRouterClient
 from statisbot.services.privacy import PrivacyService
 from statisbot.services.summarizer import NullSummarizer, Summarizer
@@ -70,6 +72,7 @@ class AppContext:
     prefs: PrefsStore
     privacy: PrivacyStore
     activity: ActivityStore
+    duels: DuelService
     summarizer: Summarizer
     catalog: ModelCatalog | None = None
     summary_cooldown: float = 3.0
@@ -117,6 +120,7 @@ class AppContext:
             prefs=prefs,
             privacy=PrivacyService(database, clock, settings, activity, prefs),
             activity=activity,
+            duels=DuelService(DuelRepository(database), activity),
             summarizer=summarizer or NullSummarizer(),
             catalog=catalog,
         )

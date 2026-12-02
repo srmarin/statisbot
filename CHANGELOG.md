@@ -64,6 +64,20 @@ puras y tests.
 - Reglas de puntuación puras y versionadas: respuestas contables, puntos por
   tiempo de respuesta, tope diario y desempates deterministas. El resultado
   guarda `rules_version` para no reescribir el pasado al cambiar pesos.
+- Duelos 1v1 semanales: el lunes se cierra la semana anterior (corona hasta el
+  lunes siguiente) y se sortean parejas entre quienes hablaron en los últimos
+  14 días, con un descanso si son impares. Puntúan respuestas dadas y
+  recibidas, su rapidez, días activos y racha, con tope por día; el volumen de
+  mensajes no suma. Las parejas se guardan antes de anunciarse y un lunes
+  perdido no corona a nadie tarde. `/duelo` muestra el marcador desglosado.
+- Rachas: `/rachas` con racha actual 🔥, mejor racha y último día activo. La
+  edición de las 21:00 (ya programada) muestra las rachas más largas y avisa
+  como mucho a tres miembros de una racha en peligro o rota.
+- Apodos semanales (El Búho, El Notario, El Relojero, El Pegamento y El
+  Fantasma, este solo con `/bromas on`): uno por persona, desempates estables,
+  guardados con `rules_version`. Salen en el informe semanal y en `/apodos`.
+- Momento del día: la edición de las 21:00 cita el mensaje con más respuestas
+  del chat (mínimo 2), sin mencionar a nadie; `/momento [hoy|ayer]` a demanda.
 - `/resumen` se genera en segundo plano, con deadline, para no bloquear el bot.
 - División de mensajes largos por UTF-16, así un emoji no se parte en dos.
 - Healthcheck con heartbeat de 60 s y `getMe` de Telegram; el compose da 120 s

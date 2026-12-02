@@ -314,6 +314,17 @@ class UserRepository:
                 return int(row["user_id"]), str(row["username"])
         return None
 
+    async def names(self, chat_id: int, user_ids: Sequence[int]) -> dict[int, str]:
+        """Display names for ``user_ids``; unknown ids are simply missing."""
+        if not user_ids:
+            return {}
+        placeholders = ", ".join("?" for _ in user_ids)
+        rows = await self._db.fetchall(
+            f"SELECT user_id, username FROM users WHERE chat_id = ? AND user_id IN ({placeholders})",
+            (chat_id, *user_ids),
+        )
+        return {int(row["user_id"]): str(row["username"]) for row in rows}
+
     async def handles(self, chat_id: int) -> tuple[str, ...]:
         rows = await self._db.fetchall(
             """
@@ -364,6 +375,14 @@ class PrefsRepository:
             (chat_id, user_id),
         )
         return {str(row["key"]): str(row["value"]) for row in rows}
+
+    async def users_with(self, chat_id: int, key: str, value: str) -> frozenset[int]:
+        """Members of ``chat_id`` whose ``key`` preference is exactly ``value``."""
+        rows = await self._db.fetchall(
+            "SELECT user_id FROM user_prefs WHERE chat_id = ? AND key = ? AND value = ?",
+            (chat_id, key, value),
+        )
+        return frozenset(int(row["user_id"]) for row in rows)
 
     async def delete_user(self, chat_id: int, user_id: int) -> int:
         return await self._db.execute(

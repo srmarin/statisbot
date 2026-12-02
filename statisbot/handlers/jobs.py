@@ -13,7 +13,10 @@ from telegram.ext import ContextTypes
 
 from statisbot.context import AppContext
 from statisbot.handlers.base import BaseHandler, BotSender
+from statisbot.handlers.edition import edition_task
+from statisbot.handlers.titles import build_title_service
 from statisbot.services.backups import daily_backups
+from statisbot.services.duels import DuelTask
 from statisbot.services.reports import DailyReportTask, WeeklyReportTask
 from statisbot.services.scheduler import Scheduler, Sender
 
@@ -30,6 +33,7 @@ class JobRunner(BaseHandler):
             sorted(app.settings.telegram.allowed_chat_ids),
             app.clock,
         )
+        self._titles = build_title_service(app)
 
     def _sender(self, context: BotSender) -> Sender:
         async def send(chat_id: int, text: str) -> None:
@@ -45,7 +49,17 @@ class JobRunner(BaseHandler):
 
     async def weekly(self, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self._scheduler.run(
-            WeeklyReportTask(self.app.messages),
+            WeeklyReportTask(self.app.messages, self._titles),
+            self._sender(context),
+        )
+
+    async def edition(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """The 21:00 daily edition; its sections live in handlers/edition.py."""
+        await self._scheduler.run(edition_task(self.app), self._sender(context))
+
+    async def duels(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self._scheduler.run(
+            DuelTask(self.app.duels, self.app.clock),
             self._sender(context),
         )
 
@@ -54,9 +68,16 @@ class JobRunner(BaseHandler):
 
         Each task owns its catch-up policy. Daily retries only yesterday;
         weekly allows Monday and Tuesday, and computes the week that actually
-        ended rather than the current week's Monday.
+        ended rather than the current week's Monday. The edition only catches
+        up on the same evening. Duels never catch up: a missed Monday must not
+        crown anyone late.
         """
-        tasks = (DailyReportTask(self.app.messages), WeeklyReportTask(self.app.messages))
+        tasks = (
+            DailyReportTask(self.app.messages),
+            WeeklyReportTask(self.app.messages, self._titles),
+            edition_task(self.app),
+            DuelTask(self.app.duels, self.app.clock),
+        )
         for task in tasks:
             try:
                 await self._scheduler.catch_up(task, self._sender(context))

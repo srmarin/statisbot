@@ -11,12 +11,16 @@ from dataclasses import dataclass
 from statisbot.context import AppContext
 from statisbot.handlers.admin import AdminHandlers
 from statisbot.handlers.charts import ChartHandlers
+from statisbot.handlers.duels import DuelHandlers
 from statisbot.handlers.ingest import IngestHandlers
 from statisbot.handlers.jobs import JobRunner
 from statisbot.handlers.misc import MiscHandlers
+from statisbot.handlers.moments import MomentHandlers
 from statisbot.handlers.privacy import PrivacyHandlers
 from statisbot.handlers.stats import StatsHandlers
+from statisbot.handlers.streaks import StreakHandlers
 from statisbot.handlers.summary import SummaryHandlers
+from statisbot.handlers.titles import TitleHandlers
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,11 +28,15 @@ class Handlers:
     stats: StatsHandlers
     summary: SummaryHandlers
     charts: ChartHandlers
+    duels: DuelHandlers
     privacy: PrivacyHandlers
     misc: MiscHandlers
     admin: AdminHandlers
     ingest: IngestHandlers
     jobs: JobRunner
+    streaks: StreakHandlers
+    moments: MomentHandlers
+    titles: TitleHandlers
 
 
 def build_handlers(app: AppContext) -> Handlers:
@@ -36,9 +44,13 @@ def build_handlers(app: AppContext) -> Handlers:
         stats=StatsHandlers(app),
         summary=SummaryHandlers(app),
         charts=ChartHandlers(app),
+        duels=DuelHandlers(app),
         privacy=PrivacyHandlers(app),
         misc=MiscHandlers(app),
         admin=AdminHandlers(app),
         ingest=IngestHandlers(app),
         jobs=JobRunner(app),
+        streaks=StreakHandlers(app),
+        moments=MomentHandlers(app),
+        titles=TitleHandlers(app),
     )
