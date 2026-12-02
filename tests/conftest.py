@@ -52,6 +52,8 @@ def message(
     ts_utc: datetime | None = None,
     kind: MessageKind = MessageKind.TEXT,
     text: str | None = "hola",
+    reply_to: int | None = None,
+    reply_to_chat_id: int | None = None,
     deleted_at: datetime | None = None,
     clock: ChatClock = MADRID,
 ) -> Message:
@@ -69,6 +71,8 @@ def message(
         local_hour=local_hour,
         kind=kind,
         text=text,
+        reply_to=reply_to,
+        reply_to_chat_id=reply_to_chat_id,
         deleted_at=deleted_at,
     )
 

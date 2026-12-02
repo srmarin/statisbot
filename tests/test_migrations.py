@@ -99,7 +99,7 @@ async def test_v6_backfills_reply_target_chat_and_adds_prefs(
     )
     await connection.commit()
 
-    assert await migrate(connection) == 6
+    assert await migrate(connection, target=6) == 6
     async with connection.execute(
         "SELECT reply_to_chat_id FROM messages WHERE message_id = 1"
     ) as cursor:
@@ -124,6 +124,29 @@ async def test_v6_backfills_reply_target_chat_and_adds_prefs(
         row = await cursor.fetchone()
     assert row is not None
     assert row[0] == -100
+
+
+async def test_v7_adds_activity_ledger_and_rollup(connection: aiosqlite.Connection) -> None:
+    assert await migrate(connection) == 7
+    events = await table_columns(connection, "activity_events")
+    assert {
+        "chat_id",
+        "message_id",
+        "user_id",
+        "ts_utc",
+        "kind",
+        "reply_to",
+        "reply_to_chat_id",
+        "reply_to_user_id",
+        "response_seconds",
+    } <= events
+    activity = await table_columns(connection, "member_daily_activity")
+    assert {"chat_id", "user_id", "local_date", "messages", "rt_gte_24h"} <= activity
+
+    # Replaying v7 must be a no-op.
+    await connection.execute("PRAGMA user_version = 6")
+    await connection.commit()
+    assert await migrate(connection, target=7) == 7
 
 
 async def test_half_applied_v3_recovers(connection: aiosqlite.Connection) -> None:

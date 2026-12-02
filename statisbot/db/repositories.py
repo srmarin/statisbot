@@ -11,6 +11,7 @@ from typing import Any
 
 import aiosqlite
 
+from statisbot.db.activity import ActivityRepository
 from statisbot.db.connection import Database
 from statisbot.domain.models import IngestResult, Message, MessageKind, UserCount
 from statisbot.domain.time import iso_utc, parse_iso_utc
@@ -67,17 +68,30 @@ def _params(message: Message) -> tuple[Any, ...]:
 
 
 class MessageRepository:
-    def __init__(self, db: Database) -> None:
+    def __init__(
+        self,
+        db: Database,
+        activity: ActivityRepository | None = None,
+    ) -> None:
         self._db = db
+        self._activity = activity or ActivityRepository(db)
 
     async def insert_many(self, messages: Sequence[Message]) -> IngestResult:
-        """Insert messages, ignoring ones already stored.
+        """Insert messages and their activity facts in one transaction.
 
-        ``rowcount`` on ``ON CONFLICT DO NOTHING`` counts only real insertions,
-        which gives duplicate delivery detection for free.
+        The insert is done row by row so ``rowcount`` identifies exactly which
+        messages were new. A duplicate delivery therefore cannot double-count
+        the rollup, and a crash cannot leave a message without its event.
         """
-        inserted = await self._db.executemany(_INSERT_MESSAGE, [_params(m) for m in messages])
-        return IngestResult(attempted=len(messages), inserted=max(0, inserted))
+        inserted = 0
+        async with self._db.transaction() as connection:
+            for message in messages:
+                cursor = await connection.execute(_INSERT_MESSAGE, _params(message))
+                if cursor.rowcount == 0:
+                    continue
+                inserted += 1
+                await self._activity.record_message(connection, message)
+        return IngestResult(attempted=len(messages), inserted=inserted)
 
     async def for_range(self, chat_id: int, start: date, end: date) -> list[Message]:
         rows = await self._db.fetchall(

@@ -67,6 +67,22 @@ TABLES: tuple[TablePolicy, ...] = (
         date_column="local_date",
     ),
     TablePolicy(
+        name="activity_events",
+        owner_columns=("user_id",),
+        # A reply target is a reference, not ownership: another user's event
+        # survives and the link is nulled, then the rollup is rebuilt.
+        reference_columns=("reply_to_user_id",),
+        date_column="ts_utc",
+        date_kind=DateKind.TIMESTAMP,
+        retention=Retention.STATS,
+    ),
+    TablePolicy(
+        name="member_daily_activity",
+        owner_columns=("user_id",),
+        date_column="local_date",
+        retention=Retention.STATS,
+    ),
+    TablePolicy(
         name="users",
         owner_columns=("user_id",),
         date_column="last_seen",

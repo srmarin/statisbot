@@ -11,8 +11,10 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Protocol
 
+from statisbot.domain.activity import MemberActivity, MemberDayActivity
 from statisbot.domain.models import IngestResult, Message, UserCount
 from statisbot.domain.privacy import ForgetReport, RetentionReport
+from statisbot.domain.time import ChatClock
 
 
 class MessageStore(Protocol):
@@ -110,3 +112,33 @@ class PrivacyStore(Protocol):
     ) -> ForgetReport: ...
 
     async def retention(self) -> RetentionReport: ...
+
+
+class ActivityStore(Protocol):
+    async def for_day(self, chat_id: int, day: date) -> tuple[MemberDayActivity, ...]: ...
+
+    async def for_range(
+        self,
+        chat_id: int,
+        start: date,
+        end: date,
+    ) -> tuple[MemberDayActivity, ...]: ...
+
+    async def for_user(
+        self,
+        chat_id: int,
+        user_id: int,
+        start: date,
+        end: date,
+    ) -> tuple[MemberDayActivity, ...]: ...
+
+    async def totals_for_range(
+        self,
+        chat_id: int,
+        start: date,
+        end: date,
+    ) -> tuple[MemberActivity, ...]: ...
+
+    async def ensure_ready(self, clock: ChatClock) -> None: ...
+
+    async def rebuild(self, clock: ChatClock) -> int: ...

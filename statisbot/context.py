@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass, field
 
 from statisbot.config import Settings
+from statisbot.db.activity import ACTIVITY_ROLLUP_META, ActivityRepository
 from statisbot.db.connection import Database
 from statisbot.db.repositories import (
     JobRunRepository,
@@ -23,6 +24,7 @@ from statisbot.db.repositories import (
     UserRepository,
 )
 from statisbot.domain.ports import (
+    ActivityStore,
     JobRunStore,
     MessageStore,
     PrefsStore,
@@ -67,6 +69,7 @@ class AppContext:
     jobs: JobRunStore
     prefs: PrefsStore
     privacy: PrivacyStore
+    activity: ActivityStore
     summarizer: Summarizer
     catalog: ModelCatalog | None = None
     summary_cooldown: float = 3.0
@@ -86,6 +89,7 @@ class AppContext:
     ) -> AppContext:
         database = db or Database(settings.app.db_path)
         clock = ChatClock(settings.app.tz)
+        activity = ActivityRepository(database)
 
         if summarizer is None and settings.llm.enabled:
             catalog = catalog or ModelCatalog(database, base_url=settings.llm.base_url)
@@ -106,11 +110,12 @@ class AppContext:
             settings=settings,
             clock=clock,
             db=database,
-            messages=MessageRepository(database),
+            messages=MessageRepository(database, activity),
             users=UserRepository(database),
             jobs=JobRunRepository(database),
             prefs=PrefsRepository(database),
-            privacy=PrivacyService(database, clock, settings),
+            privacy=PrivacyService(database, clock, settings, activity),
+            activity=activity,
             summarizer=summarizer or NullSummarizer(),
             catalog=catalog,
         )
@@ -124,6 +129,10 @@ class AppContext:
         # Derived local columns were computed with whatever timezone was
         # configured at ingest. Record it, and rewrite them when it changed.
         await self._ensure_timezone()
+        # The event ledger is backfilled from messages once; the rollup is then
+        # derived from the ledger. A timezone change has already invalidated
+        # the rollup, so this is also where it is recomputed.
+        await self.activity.ensure_ready(self.clock)
         # Single-instance bot: a claim left behind belongs to a process that
         # died before it could deliver, so it is stale by definition.
         reset = await self.jobs.reset_claims()
@@ -191,6 +200,13 @@ class AppContext:
             await connection.execute(
                 "UPDATE app_meta SET value = ? WHERE key = ?",
                 (desired, TZ_META_KEY),
+            )
+            # The rollup is keyed by local date. Invalidate it in the same
+            # transaction that rewrites local_date, so a crash cannot leave a
+            # rollup built with the old timezone marked as current.
+            await connection.execute(
+                "DELETE FROM app_meta WHERE key = ?",
+                (ACTIVITY_ROLLUP_META,),
             )
         logger.info(
             "timezone changed from %s to %s; recomputed %s messages",

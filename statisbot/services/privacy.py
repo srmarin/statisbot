@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 
 from statisbot.config import Settings
+from statisbot.db.activity import ActivityRepository
 from statisbot.db.connection import Database
 from statisbot.db.privacy import PrivacyRepository
 from statisbot.domain.privacy import ForgetReport, RetentionReport
@@ -31,11 +32,18 @@ LEDGER_RETENTION_DAYS = 90
 
 
 class PrivacyService:
-    def __init__(self, db: Database, clock: ChatClock, settings: Settings) -> None:
+    def __init__(
+        self,
+        db: Database,
+        clock: ChatClock,
+        settings: Settings,
+        activity: ActivityRepository,
+    ) -> None:
         self._db = db
         self._clock = clock
         self._settings = settings
         self._repo = PrivacyRepository(db)
+        self._activity = activity
 
     async def forget_user(
         self,
@@ -44,6 +52,11 @@ class PrivacyService:
     ) -> ForgetReport:
         """Delete everything owned by ``user_id``, then physically rewrite."""
         deleted = await self._repo.forget_user(chat_ids, user_id, now=self._clock.now())
+
+        # Nulling reply_to_user_id in other users' events changes their
+        # replies_received and response buckets. Replaying the ledger is the
+        # only way to keep the rollup truthful.
+        await self._activity.rebuild(self._clock)
 
         # Deleted rows still exist in freed pages until the file is rebuilt.
         vacuumed = await self._db.vacuum()
