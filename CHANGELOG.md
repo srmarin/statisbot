@@ -55,6 +55,15 @@ puras y tests.
 - Los backups diarios (`statisbot-YYYY-MM-DD.db`) y los snapshots previos a una
   migración (`statisbot-pre-v<N>-*.db`) se rotan y limpian por separado, pero
   `/forget` limpia ambos.
+- Planificador genérico: reclamar, calcular y persistir antes de enviar, y
+  marcar entrega solo cuando Telegram acepta. Cada tarea declara su política de
+  recuperación; el semanal ya no confunde el lunes actual con la semana que
+  terminó el domingo.
+- Compositor de edición diaria: secciones ordenadas, vacías omitidas, un fallo
+  aislado y bloques opcionales descartados antes de pasarse del límite.
+- Reglas de puntuación puras y versionadas: respuestas contables, puntos por
+  tiempo de respuesta, tope diario y desempates deterministas. El resultado
+  guarda `rules_version` para no reescribir el pasado al cambiar pesos.
 - `/resumen` se genera en segundo plano, con deadline, para no bloquear el bot.
 - División de mensajes largos por UTF-16, así un emoji no se parte en dos.
 - Healthcheck con heartbeat de 60 s y `getMe` de Telegram; el compose da 120 s

@@ -52,9 +52,9 @@ ingest**, and every report filters on those columns. DST is handled by
 statisbot/
   config.py            pydantic-settings; TOML file, env overrides
   context.py           composition root and lifecycle
-  domain/              models, time, pure statistics (no IO at all)
-  db/                  connection, migrations, repositories
-  services/            ingest, charts, catalog, LLM gateway, dates
+  domain/              models, time, statistics, activity, scoring, ownership
+  db/                  connection, migrations, repositories, activity, privacy
+  services/            ingest, charts, catalog, LLM, scheduler, editions, privacy
   rendering/           HTML reports and formatting helpers
   handlers/            one class per command, dependencies injected
 tests/
@@ -98,6 +98,11 @@ empty on purpose: adding the bot to a group must not start archiving it, and an
 empty allowlist refuses every chat. A group id is negative, so keep the quotes
 when the value starts with `-`. `admin_user_ids` gates `/estado`.
 
+`STATISBOT_APP__STATS_RETENTION_DAYS` controls the text-free activity ledger
+independently of message text. Leave it unset to keep progression indefinitely,
+or set an integer to prune it on its own window. It should not be shorter than
+`retention_days`, or progression will reset before the messages it describes.
+
 Priority is environment, then `.env`, then `config.toml`, then defaults.
 Invalid configuration (unknown timezone, unknown role, `chunk_size = 0`,
 `min_uptime = 101`) fails at startup rather than at report time.
@@ -129,12 +134,15 @@ to find the edges of a local day.
 
 Privacy is enforced at the file level as well: the live database, its WAL and
 SHM files are `0600`, the data directory is `0700`, and nightly backups are
-`0600`. `/forget` deletes the requester's messages and edit history, scrubs
-them from every backup in the directory, and opts the user out of future
-storage. Retention prunes messages and edits, LLM usage and job runs; names are
-retained so durable progression can still resolve a user id, and `/forget`
-anonymises the tombstone. Operational ledgers keep a 90-day floor even when
-`retention_days` is 0.
+`0600`. `/forget` deletes the requester's messages, edit history, activity
+ledger, rollup and preferences, scrubs them from every backup in the directory,
+and opts the user out of future storage. Retention prunes messages and edits,
+LLM usage and job runs; names are retained so durable progression can still
+resolve a user id, and `/forget` anonymises the tombstone. Operational ledgers
+keep a 90-day floor even when `retention_days` is 0. `/progreso off` is a
+narrower opt-out: it removes the member's activity ledger and rollup in that
+chat and scrubs those tables from backups, but leaves message text alone.
+
 `app_meta` records the timezone the local columns were ingested with, and
 changing `app.tz` backfills `local_date`/`local_hour` instead of mixing two
 zones in one table. The activity rollup is invalidated in the same transaction
@@ -207,14 +215,19 @@ working snapshot.
 
 ## Tests
 
-`make check` runs 230+ tests in about a second. The interesting ones:
+`make check` runs 287 tests in about a second. The interesting ones:
 
 - both DST transitions, and the 23/25-hour days they produce;
 - local midnight boundaries (a 23:30 UTC message belongs to the next local day);
 - duplicate delivery, edit audit, `/forget` deleting that audit, retention;
 - HTML escaping of display names;
 - provider failover, circuit breaking, budget refusal, chunked map-reduce;
-- the weekly job actually firing on Monday, asserted on the APScheduler trigger.
+- the weekly job actually firing on Monday, asserted on the APScheduler trigger;
+- the activity ledger rebuilding after messages are pruned and the timezone
+  changes, and `/progreso off` deleting only one chat's progression;
+- the scheduler computing and persisting before sending, releasing on a failed
+  send, and the weekly Tuesday catch-up targeting the completed week;
+- scoring rules staying versioned, capped and deterministic.
 
 ## Limitations
 
