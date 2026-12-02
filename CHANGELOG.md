@@ -76,8 +76,44 @@ puras y tests.
 - Apodos semanales (El Búho, El Notario, El Relojero, El Pegamento y El
   Fantasma, este solo con `/bromas on`): uno por persona, desempates estables,
   guardados con `rules_version`. Salen en el informe semanal y en `/apodos`.
+- Misiones semanales: cada lunes, tres misiones distintas por persona activa
+  (madrugar, responder a tres personas, mandar un sticker, hablar varios días
+  sin monólogos...), guardadas antes de mostrarse en `quest_assignments`.
+  Se calculan solo con los metadatos de actividad (tipo, hora y a quién
+  respondes), nunca con el texto; cuentan días o personas distintas, así que ni
+  el spam ni responderse a uno mismo suman. Cada misión se premia una sola vez
+  por semana; la recompensa queda apuntada hasta que haya monedas. `/misiones`
+  muestra el progreso y la edición del lunes avisa de las nuevas. Con
+  `/progreso off` no hay misiones.
+- Detector de monólogos: con `/bromas on`, cinco mensajes seguidos sin que
+  nadie más escriba (cada uno a menos de 30 minutos del anterior) reciben un
+  aviso cariñoso con el nombre visible, sin mención ni privado. Un aviso por
+  monólogo, como mucho uno por persona al día y uno por chat cada tres horas,
+  y ninguno si el chat ya estaba parado. Se calcula en memoria y nunca bloquea
+  el guardado del mensaje.
+- Roast semanal opcional: el informe del lunes incluye un párrafo con guasa
+  sobre un miembro con `/bromas on`, escrito por la IA por la vía ZDR con un
+  subtope mensual propio (`roast_budget_usd`, 0,05 $ por defecto) y solo con
+  su nombre y sus números de la semana, nunca el texto. Sin IA o sin
+  presupuesto usa una frase de reserva. Se guarda una vez por semana
+  (`weekly_roasts`, esquema v11), caduca con los mensajes y `/forget` lo
+  borra. `/estado` muestra lo gastado en roasts.
 - Momento del día: la edición de las 21:00 cita el mensaje con más respuestas
   del chat (mínimo 2), sin mencionar a nadie; `/momento [hoy|ayer]` a demanda.
+- La planta del grupo: `/planta` dibuja tu planta y `/jardin` el jardín del
+  grupo (como mucho 12 plantas). Crece un punto por día activo y dos con racha
+  de 3 días o más; nunca decrece mientras haya datos. Tras `plant_wilt_days`
+  días sin escribir (4 por defecto) se ve mustia, sin perder lo crecido ni
+  avisar a nadie, y revive con el siguiente mensaje. El informe semanal corona
+  al mejor jardinero por lo que creció su planta esa semana, no por su edad.
+  Se calcula desde `member_daily_activity`, sin tabla nueva.
+- Statisbot Wrapped: `/wrapped [mes|año] [pasado]` resume el mes o el año con
+  totales, podio con tope diario, horas punta, multimedia, pareja del chat (solo
+  respuestas mutuas), palabras más usadas, hilo más largo y mensaje más
+  respondido. Los recuentos salen del registro de actividad; lo que depende del
+  texto solo cubre los mensajes que la retención conserva, y el resumen dice qué
+  fechas abarca cada parte. Sin tabla nueva y sin LLM: nunca cita un mensaje
+  borrado, editado u olvidado.
 - `/resumen` se genera en segundo plano, con deadline, para no bloquear el bot.
 - División de mensajes largos por UTF-16, así un emoji no se parte en dos.
 - Healthcheck con heartbeat de 60 s y `getMe` de Telegram; el compose da 120 s

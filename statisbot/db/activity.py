@@ -377,6 +377,31 @@ class ActivityRepository:
             counts[key] = counts.get(key, 0) + 1
         return counts
 
+    async def events_for_range(
+        self,
+        chat_id: int,
+        start: date,
+        end: date,
+        clock: ChatClock,
+    ) -> tuple[ActivityEvent, ...]:
+        """Ledger events whose local date, under ``clock``, is in the range.
+
+        Text-free and durable: used for per-hour, per-kind and reply-graph
+        recaps that the daily rollup cannot answer.
+        """
+        lower, _ = clock.day_bounds_utc(start)
+        _, upper = clock.day_bounds_utc(end)
+        rows = await self._db.fetchall(
+            f"""
+            SELECT {_SELECT_EVENT_COLUMNS} FROM activity_events
+            WHERE chat_id = ? AND ts_utc >= ? AND ts_utc < ?
+            ORDER BY ts_utc
+            """,
+            (chat_id, iso_utc(lower), iso_utc(upper)),
+        )
+        events = (_row_to_event(row) for row in rows)
+        return tuple(event for event in events if start <= clock.local_date(event.ts_utc) <= end)
+
     async def count_events(self, chat_id: int | None = None) -> int:
         if chat_id is None:
             value = await self._db.scalar("SELECT COUNT(*) FROM activity_events")

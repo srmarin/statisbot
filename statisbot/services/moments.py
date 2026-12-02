@@ -9,6 +9,7 @@ other people in the same chat.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -33,9 +34,25 @@ async def find_moment(
     chat_id: int,
     day: date,
 ) -> Moment | None:
+    return await find_most_replied(messages, users, chat_id, day, day)
+
+
+async def find_most_replied(
+    messages: MessageStore,
+    users: UserStore,
+    chat_id: int,
+    start: date,
+    end: date,
+) -> Moment | None:
+    """The most-replied quotable message written between ``start`` and ``end``."""
     # A reply to last night's message can arrive after midnight, so the next
-    # day is read too. Only messages written on ``day`` are candidates.
-    stored = await messages.for_range(chat_id, day, day + timedelta(days=1))
+    # day is read too. Only messages written inside the range are candidates.
+    stored = await messages.for_range(chat_id, start, end + timedelta(days=1))
+    return await first_quotable(rank_replied(stored, chat_id), users, start, end)
+
+
+def rank_replied(stored: Sequence[Message], chat_id: int) -> list[Moment]:
+    """Messages with at least ``MIN_REPLIES`` replies from others, best first."""
     by_id = {message.message_id: message for message in stored}
 
     replies: dict[int, int] = defaultdict(int)
@@ -53,7 +70,7 @@ async def find_moment(
         replies[target.message_id] += 1
         repliers[target.message_id].add(reply.user_id)
 
-    ranked = sorted(
+    return sorted(
         (
             Moment(message=by_id[message_id], replies=count, repliers=len(repliers[message_id]))
             for message_id, count in replies.items()
@@ -63,14 +80,22 @@ async def find_moment(
         # five replies does not beat a message three friends answered.
         key=lambda moment: (-moment.repliers, -moment.replies, moment.message.ts_utc),
     )
+
+
+async def first_quotable(
+    ranked: Sequence[Moment],
+    users: UserStore,
+    start: date,
+    end: date,
+) -> Moment | None:
     for moment in ranked:
-        if await _quotable(moment.message, users, day):
+        if await _quotable(moment.message, users, start, end):
             return moment
     return None
 
 
-async def _quotable(message: Message, users: UserStore, day: date) -> bool:
-    if message.local_date != day or not message.visible:
+async def _quotable(message: Message, users: UserStore, start: date, end: date) -> bool:
+    if not start <= message.local_date <= end or not message.visible:
         return False
     # An edited message may no longer say what people replied to.
     if message.revision > 0:

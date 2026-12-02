@@ -11,12 +11,15 @@ import logging
 import random
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
+from typing import Protocol
 
 from statisbot.domain.ports import MessageStore
 from statisbot.domain.stats import summarize_day, summarize_range
 from statisbot.domain.time import ChatClock
 from statisbot.rendering.reports import day_report, week_report
+from statisbot.rendering.roasts import roast_section
 from statisbot.rendering.titles import titles_section
+from statisbot.services.roasts import RoastService
 from statisbot.services.scheduler import CatchUp, CatchUpMode
 from statisbot.services.titles import TitleService
 
@@ -77,15 +80,36 @@ class DailyReportTask:
         return await day_report_for(self._messages, chat_id, period)
 
 
+class WeeklySection(Protocol):
+    """An extra block of the weekly report, derived for one completed week.
+
+    ``build`` returns ``None`` when there is nothing to say. It must only read
+    data up to the week's Sunday, so a Tuesday catch-up renders the same block.
+    """
+
+    name: str
+
+    async def build(self, chat_id: int, week_start: date) -> str | None: ...
+
+
 class WeeklyReportTask:
     """The completed Monday-Sunday week, delivered on Monday at 00:00:05."""
 
     name = "weekly"
     catch_up = CatchUp(mode=CatchUpMode.WINDOW, max_age=timedelta(days=2))
 
-    def __init__(self, messages: MessageStore, titles: TitleService | None = None) -> None:
+    def __init__(
+        self,
+        messages: MessageStore,
+        titles: TitleService | None = None,
+        roasts: RoastService | None = None,
+        *,
+        sections: Sequence[WeeklySection] = (),
+    ) -> None:
         self._messages = messages
         self._titles = titles
+        self._roasts = roasts
+        self._sections = tuple(sections)
 
     def due_periods(
         self,
@@ -114,14 +138,19 @@ class WeeklyReportTask:
         period: date,
         rng: random.Random,
     ) -> None:
-        if self._titles is None:
-            return
-        try:
-            await self._titles.award_week(chat_id, period)
-        except Exception:
-            # The titles are a garnish: a broken award must not hold back the
-            # weekly report. /apodos awards the week later if it is missing.
-            logger.exception("weekly titles failed for chat %s week %s", chat_id, period)
+        if self._titles is not None:
+            try:
+                await self._titles.award_week(chat_id, period)
+            except Exception:
+                # The titles are a garnish: a broken award must not hold back the
+                # weekly report. /apodos awards the week later if it is missing.
+                logger.exception("weekly titles failed for chat %s week %s", chat_id, period)
+        if self._roasts is not None:
+            try:
+                await self._roasts.roast_week(chat_id, period, rng)
+            except Exception:
+                # Same for the roast: the report goes out without it.
+                logger.exception("weekly roast failed for chat %s week %s", chat_id, period)
 
     async def render(self, chat_id: int, period: date) -> str:
         sections: list[str] = []
@@ -133,4 +162,21 @@ class WeeklyReportTask:
                 block = None
             if block:
                 sections.append(block)
+        if self._roasts is not None:
+            try:
+                roast = roast_section(await self._roasts.for_week(chat_id, period))
+            except Exception:
+                logger.exception("could not read the weekly roast for chat %s", chat_id)
+                roast = None
+            if roast:
+                sections.append(roast)
+        for section in self._sections:
+            try:
+                extra = await section.build(chat_id, period)
+            except Exception:
+                # Like the titles: a broken garnish never holds back the report.
+                logger.exception("weekly section %s failed for chat %s", section.name, chat_id)
+                continue
+            if extra:
+                sections.append(extra)
         return await week_report_for(self._messages, chat_id, period, sections=sections)

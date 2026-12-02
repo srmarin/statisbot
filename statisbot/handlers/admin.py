@@ -36,8 +36,11 @@ class AdminHandlers(BaseHandler):
                 f"<b>Modelos ZDR:</b> {status.catalog_models} ({status.strict_models} estrictos)",
                 f"<b>Gastado este mes:</b> ${status.spent_usd:.4f}",
                 f"<b>Presupuesto restante:</b> ${status.remaining_usd:.2f}",
+                f"<b>Roast semanal:</b> ${status.roast_spent_usd:.4f} "
+                f"de ${status.roast_budget_usd:.2f} este mes",
             ]
         else:
             lines.append("<b>LLM:</b> desactivado (sin clave de API)")
+            lines.append("<b>Roast semanal:</b> frases de reserva, sin gasto")
 
         await self.reply(update, "\n".join(lines))

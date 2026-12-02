@@ -35,6 +35,17 @@ class StreakService:
 
     async def for_chat(self, chat_id: int, today: date) -> tuple[Streak, ...]:
         """Ranked streaks of every member who still takes part in progression."""
+        days = await self.active_days(chat_id, today)
+        return rank_streaks(
+            compute_streak(user_id, active, today) for user_id, active in days.items()
+        )
+
+    async def active_days(self, chat_id: int, today: date) -> dict[int, list[date]]:
+        """Local dates on which each participating member spoke, up to ``today``.
+
+        Shared with anything else grown from active days (the plant), so every
+        feature agrees on what an active day is and who takes part.
+        """
         days: defaultdict[int, list[date]] = defaultdict(list)
         for row in await self._activity.for_range(chat_id, HISTORY_START, today):
             # A row can exist only because someone replied to this member;
@@ -42,12 +53,11 @@ class StreakService:
             if row.activity.messages > 0:
                 days[row.user_id].append(row.local_date)
 
-        streaks = []
-        for user_id, active in days.items():
-            if not await self.participates(chat_id, user_id):
-                continue
-            streaks.append(compute_streak(user_id, active, today))
-        return rank_streaks(streaks)
+        return {
+            user_id: active
+            for user_id, active in days.items()
+            if await self.participates(chat_id, user_id)
+        }
 
     async def participates(self, chat_id: int, user_id: int) -> bool:
         """False after /progreso off in this chat or /forget anywhere.

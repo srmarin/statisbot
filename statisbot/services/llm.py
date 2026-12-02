@@ -30,6 +30,7 @@ import httpx
 from statisbot.config import RoleConfig, Settings
 from statisbot.db.connection import Database
 from statisbot.domain.models import Message
+from statisbot.domain.roasts import ROAST_SYSTEM
 from statisbot.domain.time import iso_utc
 from statisbot.services.catalog import ModelCatalog
 
@@ -41,7 +42,17 @@ class Role(StrEnum):
     SMART = "smart"
 
 
+class Purpose(StrEnum):
+    """What a call was for, recorded in ``llm_usage.purpose``."""
+
+    SUMMARY = "summary"
+    ROAST = "roast"
+
+
 MAX_TEXT_CHARS = 500
+# One short paragraph. The reservation is priced from this, so it is also what
+# bounds a single roast's worst-case cost.
+ROAST_MAX_TOKENS = 160
 FAILURE_THRESHOLD = 3
 COOLDOWN = timedelta(minutes=5)
 # How long a reserved-but-unfinished call keeps counting against the budget.
@@ -292,13 +303,46 @@ class LLMGateway:
             max_tokens=400,
         )
 
-    async def spent_this_month(self) -> float:
+    async def roast(self, prompt: str, *, chat_id: int | None = None) -> str | None:
+        """One roast paragraph, or ``None`` when the LLM cannot or must not run.
+
+        Same ZDR routing, reservation and failover as a summary, plus its own
+        monthly sub-cap (``roast_budget_usd``) so jokes can never eat the
+        summaries' budget.
+        """
+        deadline = self._settings.llm.summary_deadline_seconds
+        try:
+            async with asyncio.timeout(deadline):
+                return await self._complete(
+                    role=Role.FAST,
+                    system=ROAST_SYSTEM,
+                    user=prompt,
+                    chat_id=chat_id,
+                    temperature=0.8,
+                    max_tokens=ROAST_MAX_TOKENS,
+                    purpose=Purpose.ROAST,
+                    purpose_budget=self._settings.llm.roast_budget_usd,
+                )
+        except TimeoutError:
+            logger.warning("roast for chat %s exceeded its %.1fs deadline", chat_id, deadline)
+            return None
+
+    async def spent_this_month(self, purpose: Purpose | None = None) -> float:
         now = datetime.now(UTC)
         start = datetime(now.year, now.month, 1, tzinfo=UTC)
-        value = await self._db.scalar(
-            "SELECT COALESCE(SUM(cost_usd), 0) FROM llm_usage WHERE created_at >= ?",
-            (iso_utc(start),),
-        )
+        if purpose is None:
+            value = await self._db.scalar(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM llm_usage WHERE created_at >= ?",
+                (iso_utc(start),),
+            )
+        else:
+            value = await self._db.scalar(
+                """
+                SELECT COALESCE(SUM(cost_usd), 0) FROM llm_usage
+                WHERE created_at >= ? AND purpose = ?
+                """,
+                (iso_utc(start), purpose.value),
+            )
         return float(value or 0.0)
 
     async def remaining_budget(self) -> float:
@@ -311,6 +355,7 @@ class LLMGateway:
             "strict_models": sum(1 for model in models if model.strict_zdr),
             "spent": await self.spent_this_month(),
             "remaining": await self.remaining_budget(),
+            "roast_spent": await self.spent_this_month(Purpose.ROAST),
         }
 
     async def aclose(self) -> None:
@@ -329,6 +374,8 @@ class LLMGateway:
         chat_id: int | None,
         temperature: float,
         max_tokens: int,
+        purpose: Purpose = Purpose.SUMMARY,
+        purpose_budget: float | None = None,
     ) -> str | None:
         # Checked per call, not once per summary: a map-reduce run makes several
         # calls and must not overshoot the monthly cap mid-way.
@@ -341,7 +388,16 @@ class LLMGateway:
         # Reserve the worst case before the provider sees the request, so two
         # calls racing for the last dollars cannot both be approved and then
         # overshoot.
-        reservation_id = await self._reserve(chat_id, role, candidates, system, user, max_tokens)
+        reservation_id = await self._reserve(
+            chat_id,
+            role,
+            candidates,
+            system,
+            user,
+            max_tokens,
+            purpose=purpose,
+            purpose_budget=purpose_budget,
+        )
         if reservation_id is None:
             return None
 
@@ -414,6 +470,9 @@ class LLMGateway:
         system: str,
         user: str,
         max_tokens: int,
+        *,
+        purpose: Purpose = Purpose.SUMMARY,
+        purpose_budget: float | None = None,
     ) -> int | None:
         """Write a worst-case reservation row under the budget lock.
 
@@ -437,6 +496,9 @@ class LLMGateway:
                     (iso_utc(now),),
                 )
                 spent = await self.spent_this_month()
+                purpose_spent = (
+                    await self.spent_this_month(purpose) if purpose_budget is not None else 0.0
+                )
             except Exception:
                 logger.exception("could not read the LLM budget; refusing the call")
                 return None
@@ -453,8 +515,21 @@ class LLMGateway:
                 )
                 return None
 
+            if purpose_budget is not None and purpose_spent + reserve > purpose_budget:
+                logger.warning(
+                    "monthly %s budget exhausted: $%.6f committed + $%.6f reserve "
+                    "would exceed $%.6f",
+                    purpose,
+                    purpose_spent,
+                    reserve,
+                    purpose_budget,
+                )
+                return None
+
             try:
-                return await self._insert_reservation(chat_id, role, candidates[0], reserve, now)
+                return await self._insert_reservation(
+                    chat_id, role, candidates[0], reserve, now, purpose
+                )
             except Exception:
                 logger.exception(
                     "could not reserve $%.6f of the LLM budget; refusing the call",
@@ -497,14 +572,15 @@ class LLMGateway:
         model: str,
         reserve: float,
         now: datetime,
+        purpose: Purpose = Purpose.SUMMARY,
     ) -> int:
         async with self._db.transaction() as connection:
             cursor = await connection.execute(
                 """
                 INSERT INTO llm_usage (
                     chat_id, role, model, prompt_tokens, completion_tokens, cost_usd,
-                    created_at, status, reserved_until
-                ) VALUES (?, ?, ?, 0, 0, ?, ?, 'reserved', ?)
+                    created_at, status, reserved_until, purpose
+                ) VALUES (?, ?, ?, 0, 0, ?, ?, 'reserved', ?, ?)
                 """,
                 (
                     chat_id,
@@ -513,6 +589,7 @@ class LLMGateway:
                     reserve,
                     iso_utc(now),
                     iso_utc(now + RESERVATION_TTL),
+                    purpose.value,
                 ),
             )
             reservation_id = cursor.lastrowid

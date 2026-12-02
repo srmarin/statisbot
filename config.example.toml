@@ -13,6 +13,8 @@ retention_days = 365
 # stats_retention_days = 730
 db_path = "data/statisbot.db"
 log_level = "INFO"
+# Silent days before a /planta plant is shown as wilted. It keeps its growth.
+plant_wilt_days = 4
 
 [telegram]
 # Only these chats are served. An empty set means "refuse everything", which is
@@ -33,6 +35,9 @@ model = ""
 # parameters; routing is sorted by price and capped by the role's max price.
 policy = "zdr_strict"
 monthly_budget_usd = 1.0
+# Sub-cap for the opt-in weekly roast, counted inside monthly_budget_usd.
+# 0 keeps the roast on canned lines only.
+roast_budget_usd = 0.05
 base_url = "https://openrouter.ai/api/v1"
 timeout_seconds = 30.0
 # If a provider omits cost metadata and the model is not in the catalog, price

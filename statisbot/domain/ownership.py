@@ -104,6 +104,20 @@ TABLES: tuple[TablePolicy, ...] = (
         retention=Retention.STATS,
     ),
     TablePolicy(
+        name="quest_assignments",
+        owner_columns=("user_id",),
+        date_column="week_start",
+        retention=Retention.STATS,
+    ),
+    TablePolicy(
+        name="weekly_roasts",
+        # Generated text about its owner: it ages out with the messages, and
+        # /forget deletes it. /progreso off leaves it, like the messages.
+        owner_columns=("user_id",),
+        date_column="week_start",
+        retention=Retention.CONTENT,
+    ),
+    TablePolicy(
         name="users",
         owner_columns=("user_id",),
         date_column="last_seen",

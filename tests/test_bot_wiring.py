@@ -47,9 +47,13 @@ def test_application_registers_callbacks_and_commands() -> None:
         "progreso",
         "rachas",
         "momento",
+        "wrapped",
         "apodos",
         "bromas",
         "duelo",
+        "planta",
+        "jardin",
+        "misiones",
     } <= commands
 
 
@@ -62,6 +66,7 @@ def test_scheduled_jobs_are_registered() -> None:
         "daily_digest",
         "weekly_digest",
         "weekly_duel",
+        "weekly_quests",
         "catalog",
         "retention",
         "backup",
@@ -86,6 +91,9 @@ def test_scheduled_jobs_are_registered() -> None:
     duel = str(jobs["weekly_duel"].trigger)
     assert "day_of_week='mon'" in duel
     assert "second='10'" in duel
+    quests = str(jobs["weekly_quests"].trigger)
+    assert "day_of_week='mon'" in quests
+    assert "second='15'" in quests
 
     # Five seconds past midnight, so the previous day ends at 23:59:59.
     daily = str(jobs["daily_digest"].trigger)

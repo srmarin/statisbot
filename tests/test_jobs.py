@@ -355,7 +355,8 @@ async def test_failed_send_releases_the_claim(db) -> None:
 
     assert bot.sent == []
     assert await app.jobs.last_run(f"daily:{CHAT_ID}") is None
-    assert await db.scalar("SELECT COUNT(*) FROM job_runs") == 0
+    # Quests post nothing, so their silent catch-up is the only completed run.
+    assert await db.scalar("SELECT COUNT(*) FROM job_runs WHERE job_name NOT LIKE 'quests:%'") == 0
 
 
 async def test_catch_up_sends_yesterday_exactly_once(db, make_message) -> None:

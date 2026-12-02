@@ -16,11 +16,14 @@ from statisbot.handlers.ingest import IngestHandlers
 from statisbot.handlers.jobs import JobRunner
 from statisbot.handlers.misc import MiscHandlers
 from statisbot.handlers.moments import MomentHandlers
+from statisbot.handlers.plants import PlantHandlers
 from statisbot.handlers.privacy import PrivacyHandlers
+from statisbot.handlers.quests import QuestHandlers
 from statisbot.handlers.stats import StatsHandlers
 from statisbot.handlers.streaks import StreakHandlers
 from statisbot.handlers.summary import SummaryHandlers
 from statisbot.handlers.titles import TitleHandlers
+from statisbot.handlers.wrapped import WrappedHandlers
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +40,9 @@ class Handlers:
     streaks: StreakHandlers
     moments: MomentHandlers
     titles: TitleHandlers
+    plants: PlantHandlers
+    wrapped: WrappedHandlers
+    quests: QuestHandlers
 
 
 def build_handlers(app: AppContext) -> Handlers:
@@ -53,4 +59,7 @@ def build_handlers(app: AppContext) -> Handlers:
         streaks=StreakHandlers(app),
         moments=MomentHandlers(app),
         titles=TitleHandlers(app),
+        plants=PlantHandlers(app),
+        wrapped=WrappedHandlers(app),
+        quests=QuestHandlers(app),
     )

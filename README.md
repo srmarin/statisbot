@@ -16,12 +16,16 @@ Python 3.13, SQLite, python-telegram-bot, OpenRouter.
 | `/grafica [@quien]` | hourly bar chart, PNG |
 | `/top [hoy\|semana\|todo]` | leaderboard |
 | `/rachas` | consecutive-day streaks: current 🔥, best and last active day |
+| `/wrapped [mes\|año] [pasado]` | monthly or yearly recap: totals, capped podium, peak hours, media, pareja del chat (mutual replies), top words, longest thread and most-replied message; says which window the text-based parts cover |
 | `/duelo` | this week's 1v1 duel and its score breakdown (alias `/duelos`) |
+| `/planta` | my plant: grows one point per active day, two on a 3+ day streak; wilts (cosmetically) after `plant_wilt_days` silent days |
+| `/jardin` | the group's garden, top 12 plants, plus last week's best gardener 👑 |
+| `/misiones` | my three quests this week and how far along each one is (alias `/mision`) |
 | `/all` | mention everyone the bot has seen |
 | `/privacidad` | what is stored and for how long |
 | `/progreso [on\|off]` | delete my progression metadata or re-enable recording (alias `/juego`) |
 | `/apodos` | last week's titles: El Búho, El Notario, El Relojero, El Pegamento, El Fantasma |
-| `/bromas [on\|off]` | opt in to joke titles such as El Fantasma (off by default) |
+| `/bromas [on\|off]` | opt in to joke titles such as El Fantasma, monologue callouts and the weekly roast (off by default) |
 | `/forget` | delete everything of mine, including messages and backups |
 | `/estado` | admin: timezone, retention, catalog and LLM spend |
 
@@ -30,8 +34,9 @@ Scheduled work, all in the configured timezone:
 | Time | Job |
 |---|---|
 | 00:00:05 daily | daily report for the completed day |
-| 00:00:05 Monday | weekly report for the completed Monday–Sunday week |
+| 00:00:05 Monday | weekly report for the completed Monday–Sunday week, with titles, the best gardener (largest weekly plant growth) and the opt-in roast |
 | 00:00:10 Monday | duels: settle last week, crown the winners, draw this week's 1v1 pairings |
+| 00:00:15 Monday | quests: record last week's completions, draw three quests per active member; posts nothing (the Monday edition mentions them); catches up within the week |
 | 04:10 | refresh the OpenRouter model catalog |
 | 04:20 | retention: messages/edits at `retention_days`; progression at `stats_retention_days` when configured; 90-day ledger floor |
 | 04:30 | daily backup; keeps 14 daily snapshots and 2 pre-migration copies per schema version |
@@ -144,6 +149,17 @@ a restart cannot reshuffle them, and each week pins the `rules_version` it is
 scored with. Settlement happens only on the Monday right after the week; a
 missed Monday is not caught up, so nobody is crowned late.
 
+Weekly quests (`/misiones`) give each member active in the previous 14 days
+three different quests on Monday, drawn with a per-member seed and stored in
+`quest_assignments` (`Retention.STATS`) before anyone sees them; a quiet member
+gets theirs the first time they ask. Progress is computed only from
+`activity_events` (kind, timestamp, reply target), never from text, and every
+target counts distinct days, people or a single occurrence, so volume and
+self-replies never help. Completion is a guarded `completed_at` write and a
+quest appears at most once per member and week, so it is rewarded at most once.
+Each row stores its `reward`; `credited_at` stays empty until a currency exists
+to credit it (`QuestRepository.uncredited_rewards`).
+
 `local_date` and `local_hour` are the columns the daily, weekly, top and chart queries use. On a DST day
 the local day is 23 or 25 hours long; reports filter on those columns, and only
 the relative `/resumen` windows build a UTC range (`ChatClock.day_bounds_utc`)
@@ -229,6 +245,22 @@ caps both prompt and completion at that figure. `policy = "non_zdr_fallback"`
 is an escape hatch: it still sends `data_collection: "deny"` but drops the ZDR
 and price constraints, so it is not the strict guarantee.
 
+The opt-in weekly roast goes through the same gateway, tagged
+`llm_usage.purpose = 'roast'`, with its own monthly sub-cap
+(`roast_budget_usd`, default $0.05) inside `monthly_budget_usd` and a
+160-token ceiling per call. It sends only a display name and capped weekly
+numbers, never message text. `/estado` shows the roast's spend against its
+cap. With no API key, an exhausted cap or a failed call, the report uses a
+canned line instead; the roast is stored once per week, so a retried delivery
+never pays twice.
+
+Monologue callouts (five messages in a row with nobody else writing, each
+within 30 minutes) are detected in memory on the ingest path and only for
+members with `/bromas on`. One callout per monologue, at most one per member a
+day and one per chat every three hours, none when nobody else has written in
+the previous six hours, display names only and never a DM. A failure there is
+logged and never blocks storing the message.
+
 Spend is recorded from OpenRouter's exact `usage.cost`; when that is missing the
 call is priced at a configurable ceiling instead of being recorded as free. A
 malformed catalog response is rejected rather than replacing a working
@@ -236,7 +268,7 @@ snapshot.
 
 ## Tests
 
-`make check` runs 389 tests in about a second. The interesting ones:
+`make check` runs 500 tests in about a second. The interesting ones:
 
 - both DST transitions, and the 23/25-hour days they produce;
 - local midnight boundaries (a 23:30 UTC message belongs to the next local day);
@@ -256,7 +288,17 @@ snapshot.
   and the evening nudge capped per chat;
 - apodos: stable ties, one title per member, El Fantasma only for opted-in
   members, and stored awards surviving retention and timezone changes;
-- momento del día ignoring cross-chat, edited, deleted and forgotten messages.
+- plants growing monotonically, wilting without losing growth and reviving
+  after a gap, and the weekly gardener crowned on the week's delta, not age;
+- momento del día ignoring cross-chat, edited, deleted and forgotten messages;
+- wrapped for a month, a year and a sparse group, never quoting a pruned or
+  forgotten message, pairing only on mutual replies, and working with the LLM off;
+- quests: rewarded once per week however often they are seen or closed,
+  computed with the message text gone, ignoring spam and self-replies, and
+  never assigned to someone who left progression;
+- monologues: no callout without opt-in, one per monologue, cooldowns, flat
+  chats skipped and ingest never blocked; the roast's sub-cap refusing before
+  any provider call, its spend in `/estado`, and the canned fallback.
 
 ## Limitations
 

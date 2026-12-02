@@ -108,6 +108,10 @@ def _register_handlers(application: TelegramApp, handlers: Handlers) -> None:
     application.add_handler(CommandHandler("estado", handlers.admin.status))
     application.add_handler(CommandHandler("rachas", handlers.streaks.streaks))
     application.add_handler(CommandHandler("momento", handlers.moments.moment))
+    application.add_handler(CommandHandler("planta", handlers.plants.plant))
+    application.add_handler(CommandHandler("jardin", handlers.plants.garden))
+    application.add_handler(CommandHandler("wrapped", handlers.wrapped.wrapped))
+    application.add_handler(CommandHandler(["misiones", "mision"], handlers.quests.quests))
 
     application.add_handler(CallbackQueryHandler(handlers.summary.callback, pattern=r"^sum:"))
     application.add_handler(
@@ -173,6 +177,15 @@ def _schedule_jobs(application: TelegramApp, settings: Settings, runner: Handler
         time=dt_time(0, 0, 10, tzinfo=tz),
         days=(1,),
         name="weekly_duel",
+    )
+
+    # Quests close last week and draw this week's. They post nothing; the
+    # Monday edition mentions them.
+    queue.run_daily(
+        runner.jobs.quests,
+        time=dt_time(0, 0, 15, tzinfo=tz),
+        days=(1,),
+        name="weekly_quests",
     )
 
     # The daily edition: one evening post per chat, composed from sections

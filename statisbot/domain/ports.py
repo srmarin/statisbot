@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Protocol
 
-from statisbot.domain.activity import MemberActivity, MemberDayActivity
+from statisbot.domain.activity import ActivityEvent, MemberActivity, MemberDayActivity
 from statisbot.domain.models import IngestResult, Message, UserCount
 from statisbot.domain.privacy import ForgetReport, ProgressionReport, RetentionReport
 from statisbot.domain.time import ChatClock
@@ -161,6 +161,14 @@ class ActivityStore(Protocol):
         clock: ChatClock,
         hours: frozenset[int],
     ) -> dict[tuple[int, date], int]: ...
+
+    async def events_for_range(
+        self,
+        chat_id: int,
+        start: date,
+        end: date,
+        clock: ChatClock,
+    ) -> tuple[ActivityEvent, ...]: ...
 
     async def ensure_ready(self, clock: ChatClock) -> None: ...
 

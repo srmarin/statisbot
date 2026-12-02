@@ -80,8 +80,10 @@ def jokes_text(enabled: bool) -> str:
         "🃏 <b>Bromas</b>\n\n"
         f"Ahora mismo las tienes {state}.\n\n"
         "Con las bromas activadas puedo nombrarte en apodos con guasa, como "
-        "El Fantasma cuando desapareces una semana. Siempre en el grupo, nunca "
-        "por privado.\n\n"
+        "El Fantasma cuando desapareces una semana, avisar con cariño si llevas "
+        "un monólogo (cinco mensajes seguidos sin que nadie conteste) y sacarte "
+        "en el roast del informe semanal. Siempre en el grupo, nunca por privado, "
+        "y con tu nombre, sin mencionarte.\n\n"
         f"{action}"
     )
 
@@ -91,7 +93,10 @@ def jokes_on_text() -> str:
 
 
 def jokes_off_text() -> str:
-    return "🃏 Bromas desactivadas. No volveré a nombrarte en un apodo de broma."
+    return (
+        "🃏 Bromas desactivadas. No volveré a nombrarte en un apodo de broma, "
+        "ni en un aviso de monólogo, ni en el roast."
+    )
 
 
 def jokes_forgotten_text() -> str:

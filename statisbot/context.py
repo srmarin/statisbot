@@ -59,6 +59,9 @@ class LLMStatus:
     remaining_usd: float
     catalog_models: int
     strict_models: int
+    # The weekly roast's own sub-cap and what it has used this month.
+    roast_budget_usd: float = 0.0
+    roast_spent_usd: float = 0.0
 
 
 @dataclass(slots=True)
@@ -286,6 +289,8 @@ class AppContext:
                 remaining_usd=usage["remaining"],
                 catalog_models=int(usage["models"]),
                 strict_models=int(usage["strict_models"]),
+                roast_budget_usd=config.roast_budget_usd,
+                roast_spent_usd=usage["roast_spent"],
             )
         return LLMStatus(
             enabled=False,
@@ -296,4 +301,5 @@ class AppContext:
             remaining_usd=config.monthly_budget_usd,
             catalog_models=0,
             strict_models=0,
+            roast_budget_usd=config.roast_budget_usd,
         )

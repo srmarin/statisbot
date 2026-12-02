@@ -47,6 +47,10 @@ class LLMConfig(BaseModel):
     model: str = ""
     policy: Literal["zdr_strict", "non_zdr_fallback"] = "zdr_strict"
     monthly_budget_usd: float = 1.0
+    # Sub-cap for the opt-in weekly roast, inside monthly_budget_usd. One short
+    # paragraph per chat and week costs a fraction of a cent; 0 disables the
+    # LLM roast and leaves the canned fallback.
+    roast_budget_usd: float = 0.05
     base_url: str = "https://openrouter.ai/api/v1"
     app_url: str = "https://github.com/srmarin/statisbot"
     app_title: str = "statisbot"
@@ -67,7 +71,7 @@ class LLMConfig(BaseModel):
     unknown_cost_price_per_m: float = 1.0
     roles: dict[str, RoleConfig] = Field(default_factory=_default_roles)
 
-    @field_validator("monthly_budget_usd", "unknown_cost_price_per_m")
+    @field_validator("monthly_budget_usd", "roast_budget_usd", "unknown_cost_price_per_m")
     @classmethod
     def _non_negative_budget(cls, value: float) -> float:
         if value < 0:
@@ -130,6 +134,9 @@ class AppConfig(BaseModel):
     stats_retention_days: int | None = None
     db_path: Path = Path("data/statisbot.db")
     log_level: str = "INFO"
+    # Silent days after which a member's plant (/planta) is shown as wilted.
+    # Wilting is cosmetic: growth is kept and the next active day revives it.
+    plant_wilt_days: int = 4
 
     @field_validator("tz")
     @classmethod
@@ -145,6 +152,13 @@ class AppConfig(BaseModel):
     def _non_negative_days(cls, value: int) -> int:
         if value < 0:
             raise ValueError("retention_days cannot be negative")
+        return value
+
+    @field_validator("plant_wilt_days")
+    @classmethod
+    def _positive_wilt_days(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("plant_wilt_days must be at least 1")
         return value
 
     @field_validator("stats_retention_days")
