@@ -215,7 +215,7 @@ working snapshot.
 
 ## Tests
 
-`make check` runs 287 tests in about a second. The interesting ones:
+`make check` runs 289 tests in about a second. The interesting ones:
 
 - both DST transitions, and the 23/25-hour days they produce;
 - local midnight boundaries (a 23:30 UTC message belongs to the next local day);
