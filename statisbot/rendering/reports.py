@@ -44,7 +44,7 @@ def day_report(stats: DayStats) -> str:
         return (
             f"💬 <b>Resumen del chat diario</b> 💬\n"
             f"📊 <b>{format_date(stats.day)}</b>\n\n"
-            "Hoy no ha hablado ni el apuntador. 🤐\n\n"
+            "No hubo ni un mensaje ese día. 🤐\n\n"
             "¡Que el ritmo no pare!"
         )
 
@@ -114,10 +114,8 @@ def top_report(users: Sequence[UserCount], *, title: str) -> str:
 
     lines = [f"🏆 <b>{escape(title)}</b>", ""]
     for rank, user in enumerate(users, start=1):
-        name = (
-            f"@{escape(user.username)}" if user.username.startswith("@") else escape(user.username)
-        )
-        lines.append(f"{rank_icon(rank)} {name} — {user.count}")
+        # The username is already whatever Telegram shows, handles included.
+        lines.append(f"{rank_icon(rank)} {escape(user.username)} — {user.count}")
 
     total = sum(user.count for user in users)
     if total:

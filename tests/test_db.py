@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import stat
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import aiosqlite
 import pytest
@@ -14,6 +14,7 @@ from statisbot.db.connection import Database
 from statisbot.db.migrations import LATEST_VERSION
 from statisbot.db.repositories import JobRunRepository, UserRepository
 from statisbot.domain.models import MessageKind
+from statisbot.domain.stats import summarize_day
 from statisbot.domain.time import ChatClock, iso_utc
 
 MADRID = ChatClock("Europe/Madrid")
@@ -85,6 +86,43 @@ async def test_for_range_is_inclusive(repo, make_message) -> None:
     )
     messages = await repo.for_range(-100, date(2026, 6, 1), date(2026, 6, 7))
     assert len(messages) == 2
+
+
+async def test_for_window_end_is_exclusive(repo, make_message) -> None:
+    """The window is half-open, like ``build_window`` promises.
+
+    A message exactly at the next local midnight belongs to the next day; the
+    window total must agree with the day's own breakdown.
+    """
+    start, end = MADRID.day_bounds_utc(date(2026, 6, 1))
+    await repo.insert_many(
+        [
+            make_message(message_id=1, ts_utc=start),
+            make_message(message_id=2, ts_utc=end - timedelta(minutes=1)),
+            make_message(message_id=3, ts_utc=end),
+        ]
+    )
+
+    window = await repo.for_window(-100, start, end)
+    day = await repo.for_day(-100, date(2026, 6, 1))
+    stats = summarize_day(date(2026, 6, 1), day)
+
+    assert [message.message_id for message in window] == [1, 2]
+    assert len(window) == stats.total == sum(stats.per_hour) == 2
+
+
+async def test_leaderboard_ignores_legacy_service_rows(repo, make_message) -> None:
+    """``/top`` must not count a row that ``/stats`` filters out as service."""
+    await repo.insert_many(
+        [
+            make_message(message_id=1, user_id=1, text="hola"),
+            make_message(message_id=2, user_id=1, kind=MessageKind.OTHER, text="se unió"),
+        ]
+    )
+
+    rows = await repo.counts_by_user(-100, date(2026, 6, 1), date(2026, 6, 1))
+
+    assert [(row.username, row.count) for row in rows] == [("pablo", 1)]
 
 
 async def test_apply_edit_keeps_audit_trail(repo, db, make_message) -> None:

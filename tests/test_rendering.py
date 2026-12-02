@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 
+from statisbot.domain.models import UserCount
 from statisbot.domain.stats import summarize_day, summarize_range
 from statisbot.rendering.format import bar, escape, plural, split_message
 from statisbot.rendering.reports import (
@@ -34,7 +35,8 @@ def test_username_cannot_inject_html(make_message) -> None:
 
 def test_day_report_says_so_when_empty() -> None:
     report = day_report(summarize_day(DAY, []))
-    assert "ni el apuntador" in report
+    assert "No hubo ni un mensaje ese día" in report
+    assert "apuntador" not in report
     assert "Total" not in report
 
 
@@ -71,6 +73,20 @@ def test_top_report_without_data() -> None:
     assert "nada que rankear" in top_report([], title="Top histórico")
 
 
+def test_top_report_does_not_double_a_leading_at_sign() -> None:
+    users = [
+        UserCount(
+            user_id=1,
+            username="@pablo",
+            count=3,
+            last_seen=datetime(2026, 6, 1, 10, tzinfo=UTC),
+        )
+    ]
+    report = top_report(users, title="Top histórico")
+    assert "@pablo" in report
+    assert "@@pablo" not in report
+
+
 def test_bar_scales_and_never_returns_empty_for_non_zero() -> None:
     assert bar(0, 10) == ""
     assert bar(1, 1000) == "█"
@@ -100,6 +116,28 @@ def test_split_handles_a_single_oversized_line() -> None:
     chunks = split_message("y" * 1200, limit=500)
     assert all(len(chunk) <= 500 for chunk in chunks)
     assert "".join(chunks) == "y" * 1200
+
+
+def test_split_counts_utf16_units_not_code_points() -> None:
+    text = "😀" * 3000  # 6000 UTF-16 units in 3000 code points
+    chunks = split_message(text)
+    assert len(chunks) > 1
+    assert all(len(chunk.encode("utf-16-le")) // 2 <= 4096 for chunk in chunks)
+    assert "".join(chunks) == text
+
+
+def test_split_never_cuts_a_tag_in_an_oversized_line() -> None:
+    text = "<b>" + "x" * 1200 + "</b>"
+    chunks = split_message(text, limit=500)
+    assert all(len(chunk.encode("utf-16-le")) // 2 <= 500 for chunk in chunks)
+    assert "".join(chunks) == text
+    for chunk in chunks:
+        lt = chunk.rfind("<")
+        if lt != -1:
+            assert ">" in chunk[lt:], "chunk ends inside an HTML tag"
+        amp = chunk.rfind("&")
+        if amp != -1:
+            assert ";" in chunk[amp:], "chunk ends inside an entity"
 
 
 def test_window_report_includes_summary_when_present(make_message) -> None:

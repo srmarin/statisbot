@@ -114,7 +114,7 @@ class MessageRepository:
             f"""
             SELECT {_SELECT_COLUMNS}
             FROM messages
-            WHERE chat_id = ? AND ts_utc >= ? AND ts_utc <= ? AND deleted_at IS NULL
+            WHERE chat_id = ? AND ts_utc >= ? AND ts_utc < ? AND deleted_at IS NULL
             ORDER BY ts_utc
             """,
             (chat_id, iso_utc(start), iso_utc(end)),
@@ -287,9 +287,14 @@ class MessageRepository:
         start: date | None = None,
         end: date | None = None,
     ) -> tuple[UserCount, ...]:
-        """Leaderboard aggregation, done in SQL so all-time stays cheap."""
-        clauses = ["chat_id = ?", "deleted_at IS NULL"]
-        params: list[Any] = [chat_id]
+        """Leaderboard aggregation, done in SQL so all-time stays cheap.
+
+        ``kind`` is filtered here for the same reason :func:`~statisbot.domain.stats.visible`
+        filters it in Python: a legacy service row must not appear on the
+        leaderboard while ``/stats`` ignores it.
+        """
+        clauses = ["chat_id = ?", "deleted_at IS NULL", "kind <> ?"]
+        params: list[Any] = [chat_id, MessageKind.OTHER.value]
         if start is not None:
             clauses.append("local_date >= ?")
             params.append(start.isoformat())

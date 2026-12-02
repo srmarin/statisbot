@@ -4,6 +4,9 @@ services:
     container_name: statisbot
     restart: unless-stopped
     init: true
+    # A background summary has a 90s deadline; give it time to finish (and the
+    # database to close cleanly) before Docker sends SIGKILL.
+    stop_grace_period: 120s
     env_file: .env
     environment:
       # Keep the database on the volume, not in the image layer.

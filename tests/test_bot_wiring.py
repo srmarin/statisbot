@@ -6,7 +6,7 @@ The old bot registered a CallbackQueryHandler while polling with
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from telegram import Chat, Message, MessageEntity, Update, User
@@ -44,7 +44,18 @@ def test_scheduled_jobs_are_registered() -> None:
     application = build_application(settings())
     assert application.job_queue is not None
     jobs = {job.name: job for job in application.job_queue.jobs()}
-    assert set(jobs) == {"daily_digest", "weekly_digest", "catalog", "retention", "backup"}
+    assert set(jobs) == {
+        "heartbeat",
+        "daily_digest",
+        "weekly_digest",
+        "catalog",
+        "retention",
+        "backup",
+    }
+
+    # The healthcheck allows 180s of silence; a minute between stamps leaves
+    # room for two missed ticks before the container is declared unhealthy.
+    assert jobs["heartbeat"].trigger.interval == timedelta(seconds=60)
 
     # PTB/APScheduler map 0 to Sunday, so the weekly job must use 1 (Monday):
     # it fires at 00:00:05 on Monday for the Monday-Sunday week that just ended.

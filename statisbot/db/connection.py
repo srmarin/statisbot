@@ -4,7 +4,9 @@ SQLite has no async API. What "async" means here, concretely:
 
 * one dedicated writer connection, serialised by a lock, because SQLite allows a
   single writer anyway;
-* a small pool of reader connections, safe under WAL;
+* a small pool of reader connections, safe under WAL. The default of five
+  matches ``concurrent_updates(8)`` closely enough that a burst of read-only
+  commands does not queue behind the five-second reader timeout;
 * every public method is a coroutine, so the event loop never blocks.
 
 This is the pragmatic optimum for a group chat. If the bot ever needs genuine
@@ -82,7 +84,7 @@ def _chmod_if_present(path: Path, mode: int) -> None:
 
 
 class Database:
-    def __init__(self, path: Path | str, *, readers: int = 3) -> None:
+    def __init__(self, path: Path | str, *, readers: int = 5) -> None:
         self._path = Path(path)
         self._reader_count = max(1, readers)
         self._writer: aiosqlite.Connection | None = None

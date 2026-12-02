@@ -232,7 +232,13 @@ class LLMGateway:
         *,
         chat_id: int | None,
     ) -> str | None:
-        usable = [message for message in messages if message.text]
+        # Store filter, not just "has text": a legacy service row can carry
+        # text and must never reach a third-party provider.
+        usable = [
+            message
+            for message in messages
+            if message.visible and message.kind.storable and message.text
+        ]
         if not usable:
             return None
 

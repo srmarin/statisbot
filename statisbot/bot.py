@@ -11,6 +11,7 @@ keyboard would be silently dead, which is exactly what happened before.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import time as dt_time
 from typing import Any
@@ -32,6 +33,7 @@ from telegram.ext import (
 from statisbot.config import Settings
 from statisbot.context import AppContext
 from statisbot.handlers import Handlers, build_handlers
+from statisbot.health import write_heartbeat
 
 logger = logging.getLogger(__name__)
 
@@ -110,11 +112,32 @@ def _register_handlers(application: TelegramApp, handlers: Handlers) -> None:
     )
 
 
+async def publish_heartbeat(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Stamp the liveness file the container healthcheck reads.
+
+    The database being readable does not prove the event loop still turns, so a
+    fresh heartbeat is what distinguishes "idle" from "wedged".
+    """
+    app: AppContext = context.application.bot_data["context"]
+    path = app.settings.app.db_path.parent / "heartbeat"
+    try:
+        await asyncio.to_thread(write_heartbeat, path)
+    except OSError:
+        # The next tick retries. Logging the path is what makes a permissions
+        # mistake visible instead of a healthcheck that silently never turns
+        # green.
+        logger.exception("could not write the heartbeat to %s", path)
+
+
 def _schedule_jobs(application: TelegramApp, settings: Settings, runner: Handlers) -> None:
     queue = application.job_queue
     if queue is None:
         logger.warning("job queue unavailable: no scheduled reports")
         return
+
+    # Five seconds after startup, then every minute: frequent enough that a
+    # three-minute health grace period catches a wedged loop.
+    queue.run_repeating(publish_heartbeat, interval=60, first=5, name="heartbeat")
 
     tz = ZoneInfo(settings.app.tz)
     # Five seconds past midnight: the previous day is over, including 23:59.

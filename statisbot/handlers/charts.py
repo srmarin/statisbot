@@ -5,7 +5,7 @@ from __future__ import annotations
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from statisbot.domain.stats import hour_histogram
+from statisbot.domain.stats import hour_histogram, visible
 from statisbot.handlers.base import BaseHandler
 from statisbot.rendering.reports import no_messages_for_text, unknown_user_text
 from statisbot.services.charts import render_hours_async
@@ -21,7 +21,9 @@ class ChartHandlers(BaseHandler):
         if message is None:
             return
 
-        messages = await self.app.messages.for_day(chat_id, self.app.clock.today())
+        # ``for_day`` filters deleted rows in SQL, but a legacy service row can
+        # still be stored, so apply the same filter the reports use.
+        messages = visible(await self.app.messages.for_day(chat_id, self.app.clock.today()))
 
         who = "todo el grupo"
         if context.args:

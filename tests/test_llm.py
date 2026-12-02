@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from statisbot.config import Settings
-from statisbot.domain.models import Message
+from statisbot.domain.models import Message, MessageKind
 from statisbot.domain.time import iso_utc
 from statisbot.services.llm import (
     FINAL_SYSTEM,
@@ -63,9 +63,13 @@ class FakeClient:
         # different candidates.
         self.script = script or {}
         self.calls: list[str] = []
+        # The exact prompt is what leaves the process, so tests assert on it
+        # rather than on the in-memory message list.
+        self.user_texts: list[str] = []
 
     async def complete(self, *, model: str, **kwargs) -> Completion:
         self.calls.append(model)
+        self.user_texts.append(kwargs.get("user", ""))
         if model in self.failing:
             raise RuntimeError("provider exploded")
         if self.delay:
@@ -208,6 +212,38 @@ async def test_messages_without_text_are_skipped(db) -> None:
     ]
     assert await llm.summarize(silent) is None
     assert client.calls == []
+
+
+async def test_legacy_service_rows_are_never_sent_to_the_provider(db) -> None:
+    """A legacy ``kind='other'`` row with text must not reach OpenRouter."""
+    catalog = FakeCatalog(["cheap/model"])
+    client = FakeClient()
+    llm = gateway(db, catalog, client)
+
+    service = Message(
+        chat_id=-100,
+        message_id=1,
+        user_id=1,
+        username="pablo",
+        ts_utc=datetime(2026, 6, 1, 10, tzinfo=UTC),
+        local_date=date(2026, 6, 1),
+        local_hour=10,
+        kind=MessageKind.OTHER,
+        text="se unió al grupo",
+    )
+    normal = Message(
+        chat_id=-100,
+        message_id=2,
+        user_id=1,
+        username="pablo",
+        ts_utc=datetime(2026, 6, 1, 10, 1, tzinfo=UTC),
+        local_date=date(2026, 6, 1),
+        local_hour=10,
+        text="hola",
+    )
+
+    assert await llm.summarize([service, normal]) == "resumen"
+    assert client.user_texts == ["pablo: hola"]
 
 
 async def test_provider_options_send_zdr_and_a_price_cap(db) -> None:
