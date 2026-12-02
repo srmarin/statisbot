@@ -147,12 +147,27 @@ def window_report(stats: RangeStats, *, label: str, summary: str | None = None) 
     return "\n".join(lines)
 
 
-def privacy_text(retention_days: int, policy: str) -> str:
+def privacy_text(
+    retention_days: int,
+    policy: str,
+    stats_retention_days: int | None = None,
+) -> str:
     if retention_days == 0:
         retention = "Los mensajes se borran automáticamente al terminar el día."
     else:
         retention = (
             f"Los mensajes se borran automáticamente a los {retention_days} días de antigüedad."
+        )
+    if stats_retention_days is None:
+        stats_retention = (
+            "Los metadatos de actividad (quién habla, cuándo y a quién responde, "
+            "sin el texto) se conservan indefinidamente para el progreso."
+        )
+    else:
+        stats_retention = (
+            "Los metadatos de actividad (quién habla, cuándo y a quién responde, "
+            f"sin el texto) se conservan {stats_retention_days} días, aparte de "
+            "los mensajes."
         )
     if policy == "non_zdr_fallback":
         provider = (
@@ -173,12 +188,13 @@ def privacy_text(retention_days: int, policy: str) -> str:
         "Guardo tus mensajes del grupo para poder hacer las estadísticas: "
         "quién habla, a qué hora y de qué, más el texto para los resúmenes.\n\n"
         f"{retention}\n"
+        f"{stats_retention}\n"
         "No guardo tu número de teléfono ni tu foto de perfil.\n\n"
         f"{provider}\n\n"
-        "También guardo tus preferencias por usuario (por ejemplo, si desactivas "
-        "el progreso); /forget las borra igual.\n\n"
-        "Si quieres que borre todo lo tuyo, incluido el historial de ediciones, "
-        "usa /forget."
+        "Puedes desactivar el progreso con /progreso off: borra tus metadatos de "
+        "progreso y deja de registrarlos; tus mensajes siguen guardados.\n\n"
+        "Si quieres que borre todo lo tuyo, incluidos mensajes, metadatos, "
+        "preferencias y copias de seguridad, usa /forget."
     )
 
 
@@ -203,6 +219,60 @@ def forget_text(deleted: int, scrubbed: int = 0, failed: int = 0) -> str:
     )
 
 
+def progression_text(enabled: bool) -> str:
+    state = "activado" if enabled else "desactivado"
+    action = (
+        "Usa /progreso off para borrar tus datos de progreso y dejar de registrarlos."
+        if enabled
+        else "Usa /progreso on para volver a activarlo. Empezarás de cero."
+    )
+    return (
+        "🎮 <b>Progreso</b>\n\n"
+        f"Ahora mismo está {state}.\n\n"
+        "Guardo metadatos de actividad (quién habla, cuándo y a quién responde) "
+        "sin el texto de los mensajes, para calcular rachas, monedas y demás. "
+        "Se conservan aparte de los mensajes.\n\n"
+        f"{action}\n"
+        "Tus mensajes no se tocan; para borrarlo todo, usa /forget."
+    )
+
+
+def confirm_progression_off_text() -> str:
+    return (
+        "¿Borro tus datos de progreso de este chat y dejo de registrar los nuevos?\n\n"
+        "Tus mensajes seguirán guardados. Esto no se puede deshacer."
+    )
+
+
+def progression_off_text(deleted: int, scrubbed: int = 0, failed: int = 0) -> str:
+    if failed:
+        backups = (
+            f"⚠️ No he podido abrir {failed} {plural(failed, 'copia')} de seguridad, "
+            "así que puede que tus datos de progreso sigan ahí. Avisa a un administrador."
+        )
+    else:
+        backups = (
+            f"También los he borrado de {scrubbed} {plural(scrubbed, 'copia')} de seguridad."
+            if scrubbed
+            else "También los he borrado de las copias de seguridad."
+        )
+    return (
+        f"🧹 He borrado tus datos de progreso de este chat "
+        f"({deleted} {plural(deleted, 'registro')}).\n\n"
+        f"{backups}\n\n"
+        "Tus mensajes siguen guardados. A partir de ahora no registraré tu progreso "
+        "en este chat."
+    )
+
+
+def progression_on_text() -> str:
+    return "🎮 Progreso activado. Empiezo de cero: no relleno el histórico que borraste."
+
+
+def progression_forgotten_text() -> str:
+    return "Has pedido que no guarde nada tuyo con /forget. El progreso también está desactivado."
+
+
 def help_text() -> str:
     return (
         "🤖 <b>Esto es lo que sé hacer</b>\n\n"
@@ -213,6 +283,7 @@ def help_text() -> str:
         "/top [hoy|semana|todo] — ranking\n"
         "/all — mencionar a todo el grupo\n"
         "/privacidad — qué datos guardo\n"
+        "/progreso [on|off] — activar o borrar tu progreso\n"
         "/forget — borrar mis datos\n"
     )
 

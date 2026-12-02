@@ -39,3 +39,21 @@ class RetentionReport:
     @property
     def total(self) -> int:
         return sum(self.deleted.values())
+
+
+@dataclass(frozen=True, slots=True)
+class ProgressionReport:
+    """Outcome of a scoped progression opt-out."""
+
+    deleted: dict[str, int] = field(default_factory=dict)
+    vacuumed: bool = True
+    backups_scrubbed: int = 0
+    backups_failed: tuple[Path, ...] = ()
+
+    @property
+    def total(self) -> int:
+        return sum(self.deleted.values())
+
+    @property
+    def failed_backups(self) -> int:
+        return len(self.backups_failed)

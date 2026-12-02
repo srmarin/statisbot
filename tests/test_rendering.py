@@ -152,8 +152,16 @@ def test_privacy_text_mentions_retention_and_forget() -> None:
     text = privacy_text(365, "zdr_strict")
     assert "365 días" in text
     assert "/forget" in text
+    assert "/progreso off" in text
+    assert "indefinidamente" in text
     assert "Zero Data Retention" in text
     assert "sin retención de seguridad" in text
+
+
+def test_privacy_text_uses_a_finite_stats_window_when_configured() -> None:
+    text = privacy_text(365, "zdr_strict", stats_retention_days=730)
+    assert "730 días" in text
+    assert "aparte de los mensajes" in text
 
 
 def test_privacy_text_differs_when_a_non_zdr_fallback_is_allowed() -> None:
@@ -165,7 +173,15 @@ def test_privacy_text_differs_when_a_non_zdr_fallback_is_allowed() -> None:
 
 def test_help_lists_the_commands() -> None:
     text = help_text()
-    for command in ("/stats", "/semana", "/resumen", "/top", "/privacidad", "/forget"):
+    for command in (
+        "/stats",
+        "/semana",
+        "/resumen",
+        "/top",
+        "/privacidad",
+        "/forget",
+        "/progreso",
+    ):
         assert command in text
 
 

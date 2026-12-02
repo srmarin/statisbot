@@ -218,13 +218,28 @@ class ActivityRepository:
             await _set_meta(connection, ACTIVITY_EVENTS_META, str(ACTIVITY_EVENTS_VERSION))
             return inserted
 
-    async def rebuild(self, clock: ChatClock) -> int:
-        """Recompute every rollup row from the event ledger."""
+    async def rebuild(self, clock: ChatClock, chat_id: int | None = None) -> int:
+        """Recompute the rollup from the event ledger.
+
+        ``chat_id`` scopes a rebuild after a per-chat opt-out; omitting it
+        rebuilds every chat, which is what /forget and startup need.
+        """
         async with self._db.transaction() as connection:
-            await connection.execute("DELETE FROM member_daily_activity")
-            cursor = await connection.execute(
-                f"SELECT {_SELECT_EVENT_COLUMNS} FROM activity_events ORDER BY ts_utc"
-            )
+            if chat_id is None:
+                await connection.execute("DELETE FROM member_daily_activity")
+                cursor = await connection.execute(
+                    f"SELECT {_SELECT_EVENT_COLUMNS} FROM activity_events ORDER BY ts_utc"
+                )
+            else:
+                await connection.execute(
+                    "DELETE FROM member_daily_activity WHERE chat_id = ?",
+                    (chat_id,),
+                )
+                cursor = await connection.execute(
+                    f"SELECT {_SELECT_EVENT_COLUMNS} FROM activity_events "
+                    "WHERE chat_id = ? ORDER BY ts_utc",
+                    (chat_id,),
+                )
             rows = list(await cursor.fetchall())
             for row in rows:
                 event = _row_to_event(row)

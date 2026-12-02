@@ -9,7 +9,16 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from statisbot.handlers.base import BaseHandler
-from statisbot.rendering.reports import confirm_forget_text, forget_text, privacy_text
+from statisbot.rendering.reports import (
+    confirm_forget_text,
+    confirm_progression_off_text,
+    forget_text,
+    privacy_text,
+    progression_forgotten_text,
+    progression_off_text,
+    progression_on_text,
+    progression_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +32,102 @@ class PrivacyHandlers(BaseHandler):
             privacy_text(
                 self.app.settings.app.retention_days,
                 self.app.settings.llm.policy,
+                self.app.settings.app.stats_retention_days,
             ),
+        )
+
+    async def progression(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        chat_id = self.chat_id(update)
+        message = update.effective_message
+        user = update.effective_user
+        if chat_id is None or message is None or user is None:
+            return
+
+        if await self.app.users.is_opted_out(chat_id, user.id):
+            await self.reply(update, progression_forgotten_text())
+            return
+
+        args = context.args or []
+        action = args[0].lower() if args else ""
+        if action in {"off", "desactivar", "no"}:
+            keyboard = InlineKeyboardMarkup(
+                [
+                    [
+                        InlineKeyboardButton(
+                            "Sí, borra mi progreso",
+                            callback_data=f"progress:yes:{user.id}",
+                        ),
+                        InlineKeyboardButton(
+                            "No, déjalo",
+                            callback_data=f"progress:no:{user.id}",
+                        ),
+                    ]
+                ]
+            )
+            await message.reply_text(
+                confirm_progression_off_text(),
+                reply_markup=keyboard,
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        if action in {"on", "activar", "si", "sí"}:
+            await self.app.privacy.enable_progression(chat_id, user.id)
+            await self.reply(update, progression_on_text())
+            return
+
+        enabled = await self.app.privacy.progression_enabled(chat_id, user.id)
+        await self.reply(update, progression_text(enabled))
+
+    async def progression_callback(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+    ) -> None:
+        query = update.callback_query
+        if query is None:
+            return
+
+        action, requester_id = _parse_progression_callback(query.data or "")
+        user = update.effective_user
+        if action is None or requester_id is None or user is None:
+            await query.answer()
+            return
+
+        chat_id = self.chat_id(update)
+        if chat_id is None:
+            await query.answer()
+            return
+
+        if user.id != requester_id:
+            logger.warning(
+                "progression: user=%s tapped the confirmation of user=%s",
+                user.id,
+                requester_id,
+            )
+            await query.answer("Este botón no es para ti.", show_alert=True)
+            return
+
+        await query.answer()
+        if action == "no":
+            await query.edit_message_text("Nada borrado. Tu progreso sigue igual.")
+            return
+
+        if await self.app.users.is_opted_out(chat_id, user.id):
+            await query.edit_message_text(
+                progression_forgotten_text(),
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        report = await self.app.privacy.opt_out_progression(chat_id, user.id)
+        await query.edit_message_text(
+            progression_off_text(
+                report.total,
+                report.backups_scrubbed,
+                report.failed_backups,
+            ),
+            parse_mode=ParseMode.HTML,
         )
 
     async def forget(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -86,6 +190,18 @@ class PrivacyHandlers(BaseHandler):
             ),
             parse_mode=ParseMode.HTML,
         )
+
+
+def _parse_progression_callback(data: str) -> tuple[str | None, int | None]:
+    """Strictly parse ``progress:<yes|no>:<user id>``."""
+    parts = data.split(":")
+    if len(parts) != 3 or parts[0] != "progress" or parts[1] not in {"yes", "no"}:
+        return None, None
+    try:
+        requester_id = int(parts[2])
+    except ValueError:
+        return None, None
+    return parts[1], requester_id
 
 
 def _parse_forget_callback(data: str) -> tuple[str | None, int | None]:

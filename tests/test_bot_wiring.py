@@ -37,7 +37,7 @@ def test_application_registers_callbacks_and_commands() -> None:
         if isinstance(handler, CommandHandler)
         for command in handler.commands
     }
-    assert {"stats", "semana", "resumen", "grafica", "top", "forget"} <= commands
+    assert {"stats", "semana", "resumen", "grafica", "top", "forget", "progreso"} <= commands
 
 
 def test_scheduled_jobs_are_registered() -> None:

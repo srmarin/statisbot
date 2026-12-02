@@ -17,7 +17,8 @@ Python 3.13, SQLite, python-telegram-bot, OpenRouter.
 | `/top [hoy\|semana\|todo]` | leaderboard |
 | `/all` | mention everyone the bot has seen |
 | `/privacidad` | what is stored and for how long |
-| `/forget` | delete my messages and edit history, and stop storing mine |
+| `/progreso [on\|off]` | delete my game progress and stop recording it |
+| `/forget` | delete everything of mine, including messages and backups |
 | `/estado` | admin: timezone, retention, catalog and LLM spend |
 
 Scheduled work, all in the configured timezone:
@@ -111,6 +112,16 @@ append to `message_edits`, which carries the owner and the local date so both
 history and sets an opt-out flag; messages from opted-out users are never
 stored again.
 
+`activity_events` is the durable, text-free ledger behind progression: who
+spoke, when, what kind of message it was and the reply graph. It outlives
+`retention_days`, so deleting old text does not reset streaks, coins or titles.
+`member_daily_activity` is a derived cache rebuilt from that ledger. Its
+response-time distribution is additive; a median merged from daily rows is
+approximate at bucket resolution. `stats_retention_days` controls the ledger
+independently (unset means keep indefinitely). `/progreso off` deletes a
+member's progression in that chat, stops future recording and scrubs the
+progression tables from backups; messages are untouched.
+
 `local_date` and `local_hour` are the columns every report uses. On a DST day
 the local day is 23 or 25 hours long; reports filter on those columns, and only
 the relative `/resumen` windows build a UTC range (`ChatClock.day_bounds_utc`)
@@ -120,11 +131,15 @@ Privacy is enforced at the file level as well: the live database, its WAL and
 SHM files are `0600`, the data directory is `0700`, and nightly backups are
 `0600`. `/forget` deletes the requester's messages and edit history, scrubs
 them from every backup in the directory, and opts the user out of future
-storage. Retention prunes messages and edits, known users, LLM usage and job
-runs; operational ledgers keep a 90-day floor even when `retention_days` is 0.
+storage. Retention prunes messages and edits, LLM usage and job runs; names are
+retained so durable progression can still resolve a user id, and `/forget`
+anonymises the tombstone. Operational ledgers keep a 90-day floor even when
+`retention_days` is 0.
 `app_meta` records the timezone the local columns were ingested with, and
 changing `app.tz` backfills `local_date`/`local_hour` instead of mixing two
-zones in one table.
+zones in one table. The activity rollup is invalidated in the same transaction
+and rebuilt from event `ts_utc`, so a timezone change still works after the
+original messages have been pruned.
 
 ## Deployment
 

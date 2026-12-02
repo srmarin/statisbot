@@ -15,7 +15,9 @@ from statisbot.config import Settings
 from statisbot.db.activity import ActivityRepository
 from statisbot.db.connection import Database
 from statisbot.db.privacy import PrivacyRepository
-from statisbot.domain.privacy import ForgetReport, RetentionReport
+from statisbot.db.repositories import PrefsRepository
+from statisbot.domain.ownership import TABLES, Retention
+from statisbot.domain.privacy import ForgetReport, ProgressionReport, RetentionReport
 from statisbot.domain.time import ChatClock
 from statisbot.services.backups import (
     prune_expired_backups,
@@ -38,12 +40,14 @@ class PrivacyService:
         clock: ChatClock,
         settings: Settings,
         activity: ActivityRepository,
+        prefs: PrefsRepository,
     ) -> None:
         self._db = db
         self._clock = clock
         self._settings = settings
         self._repo = PrivacyRepository(db)
         self._activity = activity
+        self._prefs = prefs
 
     async def forget_user(
         self,
@@ -76,6 +80,54 @@ class PrivacyService:
             scrub.failed,
         )
         return ForgetReport(
+            deleted=deleted,
+            vacuumed=vacuumed,
+            backups_scrubbed=scrub.scrubbed,
+            backups_failed=scrub.failed_paths,
+        )
+
+    async def progression_enabled(self, chat_id: int, user_id: int) -> bool:
+        return await self._prefs.get(chat_id, user_id, "progression") != "off"
+
+    async def enable_progression(self, chat_id: int, user_id: int) -> None:
+        """Re-enable tracking. Existing history is deliberately not backfilled."""
+        await self._prefs.set(chat_id, user_id, "progression", "on", self._clock.now())
+
+    async def opt_out_progression(
+        self,
+        chat_id: int,
+        user_id: int,
+    ) -> ProgressionReport:
+        """Delete progression in one chat, keeping messages and other chats."""
+        deleted = await self._repo.opt_out_progression(chat_id, user_id, now=self._clock.now())
+        # Nulling reply references changes other members' received counts.
+        await self._activity.rebuild(self._clock, chat_id=chat_id)
+
+        vacuumed = await self._db.vacuum()
+        if not vacuumed:
+            logger.warning(
+                "progression opt-out: VACUUM failed; freed pages still hold deleted rows"
+            )
+
+        backup_dir = self._settings.app.db_path.parent / "backups"
+        progression_tables = tuple(
+            policy for policy in TABLES if policy.retention is Retention.STATS
+        )
+        scrub = await scrub_user_from_backups(
+            backup_dir,
+            [chat_id],
+            user_id,
+            tables=progression_tables,
+        )
+        logger.info(
+            "progression opt-out: user=%s chat=%s deleted=%s backups_scrubbed=%s backups_failed=%s",
+            user_id,
+            chat_id,
+            deleted,
+            scrub.scrubbed,
+            scrub.failed,
+        )
+        return ProgressionReport(
             deleted=deleted,
             vacuumed=vacuumed,
             backups_scrubbed=scrub.scrubbed,

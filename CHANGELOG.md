@@ -38,8 +38,23 @@ puras y tests.
   se rechaza la que superaría el tope mensual.
 - Privacidad: `/forget` solo borra lo del solicitante, `app_meta` guarda la zona
   horaria de ingesta (un cambio rellena las fechas locales) y la retención
-  limpia usuarios, uso de LLM y ejecuciones de trabajos, con un suelo de 90 días
-  para los libros operativos.
+  limpia mensajes, ediciones, uso de LLM y ejecuciones de trabajos, con un suelo
+  de 90 días para los libros operativos. Los nombres se conservan para poder
+  resolver el progreso duradero; `/forget` anonimiza la lápida.
+- Registro de actividad duradero: `activity_events` guarda quién habló, cuándo,
+  qué tipo de mensaje y el grafo de respuestas, sin texto. `member_daily_activity`
+  es una caché reconstruible con mensajes, respuestas, multimedia, actividad
+  nocturna y una distribución aditiva de tiempos de respuesta.
+- `stats_retention_days` controla el progreso aparte de los mensajes; por
+  defecto se conserva indefinidamente. Un cambio de zona horaria reconstruye el
+  rollup desde `ts_utc` aunque los mensajes ya se hayan borrado.
+- `/progreso [on|off]` (alias `/juego`) borra el progreso de ese chat y deja de
+  registrarlo, sin tocar los mensajes; `/forget` sigue borrando todo.
+- Las respuestas guardan el chat del mensaje citado, no solo su id, para no
+  acreditar por error un mensaje con el mismo número en otro chat.
+- Los backups diarios (`statisbot-YYYY-MM-DD.db`) y los snapshots previos a una
+  migración (`statisbot-pre-v<N>-*.db`) se rotan y limpian por separado, pero
+  `/forget` limpia ambos.
 - `/resumen` se genera en segundo plano, con deadline, para no bloquear el bot.
 - División de mensajes largos por UTF-16, así un emoji no se parte en dos.
 - Healthcheck con heartbeat de 60 s y `getMe` de Telegram; el compose da 120 s

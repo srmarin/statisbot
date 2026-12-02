@@ -100,11 +100,18 @@ def _register_handlers(application: TelegramApp, handlers: Handlers) -> None:
     application.add_handler(CommandHandler("all", handlers.misc.everyone))
     application.add_handler(CommandHandler("privacidad", handlers.privacy.privacy))
     application.add_handler(CommandHandler("forget", handlers.privacy.forget))
+    application.add_handler(CommandHandler(["progreso", "juego"], handlers.privacy.progression))
     application.add_handler(CommandHandler("estado", handlers.admin.status))
 
     application.add_handler(CallbackQueryHandler(handlers.summary.callback, pattern=r"^sum:"))
     application.add_handler(
         CallbackQueryHandler(handlers.privacy.forget_callback, pattern=r"^forget:")
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            handlers.privacy.progression_callback,
+            pattern=r"^progress:",
+        )
     )
 
     application.add_handler(MessageHandler(MESSAGE_FILTER, handlers.ingest.message))

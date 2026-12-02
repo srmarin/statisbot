@@ -90,6 +90,7 @@ class AppContext:
         database = db or Database(settings.app.db_path)
         clock = ChatClock(settings.app.tz)
         activity = ActivityRepository(database)
+        prefs = PrefsRepository(database)
 
         if summarizer is None and settings.llm.enabled:
             catalog = catalog or ModelCatalog(database, base_url=settings.llm.base_url)
@@ -113,8 +114,8 @@ class AppContext:
             messages=MessageRepository(database, activity),
             users=UserRepository(database),
             jobs=JobRunRepository(database),
-            prefs=PrefsRepository(database),
-            privacy=PrivacyService(database, clock, settings, activity),
+            prefs=prefs,
+            privacy=PrivacyService(database, clock, settings, activity, prefs),
             activity=activity,
             summarizer=summarizer or NullSummarizer(),
             catalog=catalog,

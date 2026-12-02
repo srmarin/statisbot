@@ -51,6 +51,8 @@ async def scrub_user_from_backups(
     directory: Path,
     chat_ids: Sequence[int],
     user_id: int,
+    *,
+    tables: Sequence[TablePolicy] | None = None,
 ) -> ScrubResult:
     """Delete a user's rows from every backup in ``directory``.
 
@@ -63,7 +65,7 @@ async def scrub_user_from_backups(
     failed: list[Path] = []
     for path in await asyncio.to_thread(snapshot_files, directory):
         try:
-            await _scrub_one(path, chat_ids, user_id)
+            await _scrub_one(path, chat_ids, user_id, tables)
         except Exception:
             # Paths only, never the content that could not be read.
             logger.warning("could not scrub backup %s; an operator must review it", path)
@@ -74,12 +76,17 @@ async def scrub_user_from_backups(
     return ScrubResult(scrubbed=scrubbed, failed_paths=tuple(failed))
 
 
-async def _scrub_one(path: Path, chat_ids: Sequence[int], user_id: int) -> None:
+async def _scrub_one(
+    path: Path,
+    chat_ids: Sequence[int],
+    user_id: int,
+    tables: Sequence[TablePolicy] | None,
+) -> None:
     connection = await aiosqlite.connect(path)
     try:
         await connection.execute("PRAGMA secure_delete = ON")
         existing = await _table_names(connection)
-        for policy in TABLES:
+        for policy in TABLES if tables is None else tables:
             if policy.name not in existing:
                 # A backup from before this table existed cannot contain the
                 # user's rows in it.

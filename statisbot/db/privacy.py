@@ -55,6 +55,30 @@ class PrivacyRepository:
                 )
         return counts
 
+    async def opt_out_progression(
+        self,
+        chat_id: int,
+        user_id: int,
+        *,
+        now: datetime,
+    ) -> dict[str, int]:
+        """Delete a member's progression in one chat and record the opt-out.
+
+        Messages are untouched. The preference write and the deletes share a
+        transaction, so a crash cannot leave the user opted out with their
+        progression still present, or vice versa.
+        """
+        counts: dict[str, int] = {}
+        async with self._db.transaction() as connection:
+            await _set_pref(connection, chat_id, user_id, "progression", "off", now)
+            for policy in TABLES:
+                if policy.retention is not Retention.STATS:
+                    continue
+                counts[policy.name] = await _forget_table(
+                    connection, policy, [chat_id], user_id, now
+                )
+        return counts
+
     async def retention(
         self,
         *,
@@ -74,6 +98,26 @@ class PrivacyRepository:
                     stats_cutoff=stats_cutoff,
                 )
         return counts
+
+
+async def _set_pref(
+    connection: aiosqlite.Connection,
+    chat_id: int,
+    user_id: int,
+    key: str,
+    value: str,
+    now: datetime,
+) -> None:
+    await connection.execute(
+        """
+        INSERT INTO user_prefs (chat_id, user_id, key, value, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (chat_id, user_id, key) DO UPDATE SET
+            value = excluded.value,
+            updated_at = excluded.updated_at
+        """,
+        (chat_id, user_id, key, value, iso_utc(now)),
+    )
 
 
 async def _forget_table(

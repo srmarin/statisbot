@@ -13,7 +13,7 @@ from typing import Protocol
 
 from statisbot.domain.activity import MemberActivity, MemberDayActivity
 from statisbot.domain.models import IngestResult, Message, UserCount
-from statisbot.domain.privacy import ForgetReport, RetentionReport
+from statisbot.domain.privacy import ForgetReport, ProgressionReport, RetentionReport
 from statisbot.domain.time import ChatClock
 
 
@@ -111,6 +111,16 @@ class PrivacyStore(Protocol):
         user_id: int,
     ) -> ForgetReport: ...
 
+    async def progression_enabled(self, chat_id: int, user_id: int) -> bool: ...
+
+    async def enable_progression(self, chat_id: int, user_id: int) -> None: ...
+
+    async def opt_out_progression(
+        self,
+        chat_id: int,
+        user_id: int,
+    ) -> ProgressionReport: ...
+
     async def retention(self) -> RetentionReport: ...
 
 
@@ -141,4 +151,4 @@ class ActivityStore(Protocol):
 
     async def ensure_ready(self, clock: ChatClock) -> None: ...
 
-    async def rebuild(self, clock: ChatClock) -> int: ...
+    async def rebuild(self, clock: ChatClock, chat_id: int | None = None) -> int: ...
