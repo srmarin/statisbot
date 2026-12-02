@@ -41,6 +41,24 @@ async def test_fresh_database_reaches_latest(connection: aiosqlite.Connection) -
     usage = await table_columns(connection, "llm_usage")
     assert {"status", "reserved_until"} <= usage
 
+    assert await table_columns(connection, "app_meta") == {"key", "value"}
+
+
+async def test_v5_is_idempotent(connection: aiosqlite.Connection) -> None:
+    assert await migrate(connection, target=4) == 4
+    assert await migrate(connection) == 5
+    # Replaying the whole v5 step must not fail or lose metadata.
+    await connection.execute("INSERT INTO app_meta (key, value) VALUES ('tz', 'Europe/Madrid')")
+    await connection.commit()
+    await connection.execute("PRAGMA user_version = 4")
+    await connection.commit()
+
+    assert await migrate(connection) == 5
+    async with connection.execute("SELECT value FROM app_meta WHERE key = 'tz'") as cursor:
+        row = await cursor.fetchone()
+    assert row is not None
+    assert row[0] == "Europe/Madrid"
+
 
 async def test_half_applied_v3_recovers(connection: aiosqlite.Connection) -> None:
     """A crash after ADD COLUMN but before the version bump used to be fatal."""

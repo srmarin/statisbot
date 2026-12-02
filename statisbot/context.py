@@ -17,12 +17,19 @@ from dataclasses import dataclass, field
 from statisbot.config import Settings
 from statisbot.db.connection import Database
 from statisbot.db.repositories import JobRunRepository, MessageRepository, UserRepository
-from statisbot.domain.time import ChatClock
+from statisbot.domain.time import ChatClock, parse_iso_utc
 from statisbot.services.catalog import ModelCatalog
 from statisbot.services.llm import LLMGateway, OpenRouterClient
 from statisbot.services.summarizer import NullSummarizer, Summarizer
 
 logger = logging.getLogger(__name__)
+
+TZ_META_KEY = "tz"
+
+
+def _local_parts(clock: ChatClock, ts_utc: str) -> tuple[str, int]:
+    local_date, local_hour = clock.local_parts(parse_iso_utc(ts_utc))
+    return local_date.isoformat(), local_hour
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +103,9 @@ class AppContext:
         if self._started:
             return
         await self.db.connect()
+        # Derived local columns were computed with whatever timezone was
+        # configured at ingest. Record it, and rewrite them when it changed.
+        await self._ensure_timezone()
         # Single-instance bot: a claim left behind belongs to a process that
         # died before it could deliver, so it is stale by definition.
         reset = await self.jobs.reset_claims()
@@ -108,6 +118,68 @@ class AppContext:
                 self.catalog.ensure_fresh(), name="catalog-refresh"
             )
         self._started = True
+
+    async def _ensure_timezone(self) -> None:
+        """Keep ``messages.local_date`` / ``local_hour`` consistent with ``app.tz``.
+
+        ``app_meta['tz']`` remembers the zone the derived columns were written
+        with. On the first start it is simply recorded. When the configured zone
+        changed, every message is recomputed from ``ts_utc`` in one transaction
+        and the edit audit dates follow their message, so no report filters on a
+        stale local day. Historical ``job_runs`` dates are delivery history and
+        are deliberately left untouched.
+        """
+        desired = self.settings.app.tz
+        async with self.db.transaction() as connection:
+            cursor = await connection.execute(
+                "SELECT value FROM app_meta WHERE key = ?",
+                (TZ_META_KEY,),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                await connection.execute(
+                    "INSERT INTO app_meta (key, value) VALUES (?, ?)",
+                    (TZ_META_KEY, desired),
+                )
+                return
+            stored = str(row["value"])
+            if stored == desired:
+                return
+
+            cursor = await connection.execute("SELECT id, ts_utc FROM messages")
+            updates = [
+                (*_local_parts(self.clock, str(message["ts_utc"])), int(message["id"]))
+                for message in await cursor.fetchall()
+            ]
+            await connection.executemany(
+                "UPDATE messages SET local_date = ?, local_hour = ? WHERE id = ?",
+                updates,
+            )
+            await connection.execute(
+                """
+                UPDATE message_edits
+                SET local_date = (
+                    SELECT m.local_date FROM messages m
+                    WHERE m.chat_id = message_edits.chat_id
+                      AND m.message_id = message_edits.message_id
+                )
+                WHERE EXISTS (
+                    SELECT 1 FROM messages m
+                    WHERE m.chat_id = message_edits.chat_id
+                      AND m.message_id = message_edits.message_id
+                )
+                """
+            )
+            await connection.execute(
+                "UPDATE app_meta SET value = ? WHERE key = ?",
+                (desired, TZ_META_KEY),
+            )
+        logger.info(
+            "timezone changed from %s to %s; recomputed %s messages",
+            stored,
+            desired,
+            len(updates),
+        )
 
     async def stop(self) -> None:
         if not self._started:

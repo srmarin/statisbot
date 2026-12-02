@@ -11,7 +11,8 @@ never start again. Column changes therefore go through
 The DDL lives in the ``schema*.sql`` files so the schema stays readable as SQL.
 v1 and v2 consist only of ``IF NOT EXISTS`` statements and run through
 ``executescript``. v3 and v4 are executed statement by statement so the column
-guards can be applied to their ``ALTER TABLE`` statements.
+guards can be applied to their ``ALTER TABLE`` statements. v5 is pure
+``IF NOT EXISTS`` DDL and runs through the guarded statement runner as well.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ _SCHEMA_V1 = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
 _SCHEMA_V2 = Path(__file__).with_name("schema_v2.sql").read_text(encoding="utf-8")
 _SCHEMA_V3 = Path(__file__).with_name("schema_v3.sql").read_text(encoding="utf-8")
 _SCHEMA_V4 = Path(__file__).with_name("schema_v4.sql").read_text(encoding="utf-8")
+_SCHEMA_V5 = Path(__file__).with_name("schema_v5.sql").read_text(encoding="utf-8")
 
 MigrationStep = Callable[[aiosqlite.Connection], Awaitable[None]]
 
@@ -146,11 +148,16 @@ async def _migrate_v4(connection: aiosqlite.Connection) -> None:
     await _apply_schema(connection, _SCHEMA_V4)
 
 
+async def _migrate_v5(connection: aiosqlite.Connection) -> None:
+    await _apply_schema(connection, _SCHEMA_V5)
+
+
 MIGRATIONS: tuple[MigrationStep, ...] = (
     _migrate_v1,
     _migrate_v2,
     _migrate_v3,
     _migrate_v4,
+    _migrate_v5,
 )
 
 LATEST_VERSION = len(MIGRATIONS)

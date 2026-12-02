@@ -15,8 +15,10 @@ same repository API.
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
 from collections.abc import AsyncIterator, Iterable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +26,59 @@ import aiosqlite
 
 from statisbot.db.migrations import migrate
 
+logger = logging.getLogger(__name__)
+
 Param = Any
 Params = Sequence[Param] | dict[str, Param]
 
 READER_TIMEOUT = 5.0
+
+DIRECTORY_MODE = 0o700
+FILE_MODE = 0o600
+
+# Chmodding one of these would take a system directory down with the bot.
+# A dedicated subdirectory (the default ``data/``) is required instead.
+_SYSTEM_DIRECTORIES = frozenset(
+    {
+        Path("/"),
+        Path("/var"),
+        Path("/var/lib"),
+        Path("/usr"),
+        Path("/etc"),
+        Path("/home"),
+        Path("/root"),
+        Path("/opt"),
+        Path("/srv"),
+        Path("/tmp"),
+    }
+)
+
+
+def _private_directory(directory: Path) -> None:
+    """Create ``directory`` if needed and make it owner-only.
+
+    ``mkdir(mode=...)`` is filtered by the process umask, so the explicit
+    ``chmod`` is what actually guarantees the mode. Refusing a system directory
+    prevents a misconfigured ``db_path`` from locking down ``/var/lib``.
+    """
+    directory.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
+    if directory == Path():
+        # A bare filename resolves to the current directory. Chmodding that
+        # would lock down an unrelated location, so leave it alone.
+        return
+    resolved = directory.resolve()
+    if resolved in _SYSTEM_DIRECTORIES:
+        raise RuntimeError(
+            f"refusing to chmod system directory {resolved}; "
+            "put the database in a dedicated subdirectory"
+        )
+    directory.chmod(DIRECTORY_MODE)
+
+
+def _chmod_if_present(path: Path, mode: int) -> None:
+    # A reader-only connection may not have created the sidecar yet.
+    with suppress(FileNotFoundError):
+        path.chmod(mode)
 
 
 class Database:
@@ -44,7 +95,7 @@ class Database:
     async def connect(self) -> None:
         if self._connected:
             raise RuntimeError("database is already connected")
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(_private_directory, self._path.parent)
 
         writer = await aiosqlite.connect(self._path)
         await _configure(writer)
@@ -57,6 +108,13 @@ class Database:
             await _configure(connection)
             pool.put_nowait(connection)
         self._readers = pool
+
+        # The database and its WAL sidecars hold the same plaintext as the
+        # messages table. SQLite recreates them as owner-only under the process
+        # umask, but an existing install may have been created by a process with
+        # a permissive umask, so tighten them on every connect.
+        for path in (self._path, _sidecar(self._path, "-wal"), _sidecar(self._path, "-shm")):
+            await asyncio.to_thread(_chmod_if_present, path, FILE_MODE)
         self._connected = True
 
     async def close(self) -> None:
@@ -138,7 +196,7 @@ class Database:
         row = await self.fetchone(sql, params)
         return None if row is None else row[0]
 
-    async def vacuum(self) -> None:
+    async def vacuum(self) -> bool:
         """Rebuild the file so deleted rows stop existing on disk.
 
         ``secure_delete`` zeroes freed pages, but a plain delete still leaves the
@@ -146,33 +204,58 @@ class Database:
         those pages, and the WAL checkpoint removes any copies still in the
         write-ahead log. Neither statement may run inside a transaction, so this
         takes the writer lock directly instead of using :meth:`transaction`.
+
+        Returns ``True`` when the rebuild happened. A locked or otherwise
+        failing VACUUM is reported, not raised: a maintenance failure must not
+        turn a completed /forget into an error for the user.
         """
         writer = self._require_writer()
         async with self._write_lock:
-            await writer.commit()
-            await writer.execute("VACUUM")
-            await writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            await writer.commit()
+            try:
+                await writer.commit()
+                await writer.execute("VACUUM")
+                await writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                await writer.commit()
+            except aiosqlite.OperationalError:
+                logger.warning(
+                    "VACUUM failed; deleted rows may remain in free pages until the next run",
+                    exc_info=True,
+                )
+                return False
+            return True
 
     async def backup_to(self, destination: Path) -> None:
         """Consistent online backup; safe while the bot keeps writing.
 
         The snapshot contains the same plaintext as the live database, so it is
-        written owner-only.
+        written owner-only. It is built next to the destination and moved into
+        place with :func:`os.replace`, so a crash mid-backup can never leave a
+        half-written file under the real name.
         """
-        destination.parent.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(destination.parent.mkdir, parents=True, exist_ok=True)
+        temporary = _sidecar(destination, ".tmp")
         writer = self._require_writer()
         async with self._write_lock:
+            # A leftover temp file from a previous crash would still be opened
+            # as a database by aiosqlite; start from a clean path.
+            await asyncio.to_thread(temporary.unlink, True)
             try:
-                target = await aiosqlite.connect(destination)
+                target = await aiosqlite.connect(temporary)
                 try:
                     await writer.backup(target)
                     await target.commit()
                 finally:
                     await target.close()
-            finally:
-                if await asyncio.to_thread(destination.exists):
-                    await asyncio.to_thread(destination.chmod, 0o600)
+            except BaseException:
+                await asyncio.to_thread(temporary.unlink, True)
+                raise
+            await asyncio.to_thread(temporary.chmod, FILE_MODE)
+            await asyncio.to_thread(os.replace, temporary, destination)
+
+
+def _sidecar(path: Path, suffix: str) -> Path:
+    """SQLite sidecar name: ``app.db`` + ``-wal`` -> ``app.db-wal``."""
+    return path.with_name(path.name + suffix)
 
 
 async def _configure(connection: aiosqlite.Connection) -> None:

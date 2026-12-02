@@ -8,6 +8,7 @@ from statisbot.domain.stats import summarize_day, summarize_range
 from statisbot.rendering.format import bar, escape, plural, split_message
 from statisbot.rendering.reports import (
     day_report,
+    forget_text,
     help_text,
     privacy_text,
     top_report,
@@ -128,3 +129,15 @@ def test_help_lists_the_commands() -> None:
     text = help_text()
     for command in ("/stats", "/semana", "/resumen", "/top", "/privacidad", "/forget"):
         assert command in text
+
+
+def test_forget_text_claims_backup_deletion_only_when_it_worked() -> None:
+    clean = forget_text(3, scrubbed=2, failed=0)
+    assert "He borrado 3 mensajes" in clean
+    assert "2 copias de seguridad" in clean
+    assert "administrador" not in clean
+
+    broken = forget_text(3, scrubbed=1, failed=1)
+    assert "1 copia de seguridad" in broken
+    assert "administrador" in broken
+    assert "También los he borrado" not in broken

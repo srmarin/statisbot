@@ -12,6 +12,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
@@ -24,26 +25,43 @@ logger = logging.getLogger(__name__)
 _BACKUP_NAME = re.compile(r"^statisbot-(\d{4}-\d{2}-\d{2})\.db$")
 
 
+@dataclass(frozen=True, slots=True)
+class ScrubResult:
+    """Outcome of scrubbing every backup: how many worked, and which did not."""
+
+    scrubbed: int
+    failed_paths: tuple[Path, ...] = ()
+
+    @property
+    def failed(self) -> int:
+        return len(self.failed_paths)
+
+
 async def scrub_user_from_backups(
     directory: Path,
     chat_ids: Sequence[int],
     user_id: int,
-) -> int:
+) -> ScrubResult:
     """Delete a user's rows from every backup in ``directory``.
 
-    Returns the number of files successfully scrubbed. A corrupt or locked
-    backup is logged and skipped: failing /forget because an old snapshot is
-    unreadable would be worse than leaving that snapshot for an operator.
+    A corrupt or locked backup is recorded and skipped: failing /forget because
+    an old snapshot is unreadable would be worse than telling the user that an
+    operator has to look at it. The caller renders ``failed`` so the promise
+    "also removed from the backups" is never made when it is not true.
     """
     scrubbed = 0
+    failed: list[Path] = []
     for path in await asyncio.to_thread(_backup_files, directory):
         try:
             await _scrub_one(path, chat_ids, user_id)
         except Exception:
-            logger.exception("could not scrub backup %s; skipping it", path)
+            # Paths only, never the content that could not be read.
+            logger.warning("could not scrub backup %s; an operator must review it", path)
+            logger.debug("scrub failure detail", exc_info=True)
+            failed.append(path)
             continue
         scrubbed += 1
-    return scrubbed
+    return ScrubResult(scrubbed=scrubbed, failed_paths=tuple(failed))
 
 
 async def _scrub_one(path: Path, chat_ids: Sequence[int], user_id: int) -> None:
@@ -51,7 +69,9 @@ async def _scrub_one(path: Path, chat_ids: Sequence[int], user_id: int) -> None:
     try:
         # Backups written before schema v3 have no owner column on
         # message_edits; fall back to matching edits through their message.
-        has_owner = "user_id" in await table_columns(connection, "message_edits")
+        columns = await table_columns(connection, "message_edits")
+        has_owner = "user_id" in columns
+        has_date = "local_date" in columns
         await connection.execute("PRAGMA secure_delete = ON")
 
         for chat_id in chat_ids:
@@ -70,6 +90,16 @@ async def _scrub_one(path: Path, chat_ids: Sequence[int], user_id: int) -> None:
                     """,
                     (chat_id, user_id, chat_id, user_id),
                 )
+                if has_date:
+                    # Same orphan rule as live /forget: a row with no owner and
+                    # no date cannot be attributed, so it cannot be kept.
+                    await connection.execute(
+                        """
+                        DELETE FROM message_edits
+                        WHERE chat_id = ? AND user_id IS NULL AND local_date IS NULL
+                        """,
+                        (chat_id,),
+                    )
             else:
                 await connection.execute(
                     """
@@ -99,6 +129,8 @@ async def _scrub_one(path: Path, chat_ids: Sequence[int], user_id: int) -> None:
 def _backup_files(directory: Path) -> list[Path]:
     if not directory.is_dir():
         return []
+    # The glob ends in ".db", so an interrupted atomic backup
+    # (statisbot-YYYY-MM-DD.db.tmp) is never picked up as a snapshot.
     return sorted(directory.glob("statisbot-*.db"))
 
 

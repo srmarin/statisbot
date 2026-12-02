@@ -133,8 +133,13 @@ also sends `data_collection: "deny"`.
 
 Free and ZDR barely overlap: of the free chat models on OpenRouter, exactly one
 is ZDR-eligible, and it is a tool-calling model. The realistic choice is a cheap
-ZDR model, which costs roughly a tenth of a cent per daily digest. The budget is
-checked before each call.
+ZDR model, which costs roughly a tenth of a cent per daily digest. Before each
+call the gateway reserves its worst-case cost — the most expensive candidate's
+rates applied to the estimated prompt plus the full completion allowance — and
+the reservation counts towards the monthly total alongside billed calls. A call
+whose reservation would exceed the cap is refused before any request is sent. If
+a call's actual cost exceeds its reservation the month can overshoot by that
+difference, but the next call is refused.
 
 Model selection has two modes:
 

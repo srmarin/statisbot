@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
+import stat
 from datetime import UTC, date, datetime
 
 import aiosqlite
+import pytest
 
+from statisbot.config import Settings
+from statisbot.context import AppContext
+from statisbot.db.connection import Database
 from statisbot.db.migrations import LATEST_VERSION
 from statisbot.db.repositories import JobRunRepository, UserRepository
 from statisbot.domain.models import MessageKind
-from statisbot.domain.time import ChatClock
+from statisbot.domain.time import ChatClock, iso_utc
 
 MADRID = ChatClock("Europe/Madrid")
+
+
+def settings(tz: str = "Europe/Madrid") -> Settings:
+    return Settings(
+        telegram={"bot_token": "123:abc", "allowed_chat_ids": {-100}},
+        app={"tz": tz, "db_path": "unused.db"},
+    )
 
 
 async def test_migrations_apply_to_latest(db) -> None:
@@ -269,3 +281,106 @@ async def test_backup_creates_a_readable_copy(db, repo, make_message, tmp_path) 
         assert row[0] == 1
     finally:
         await copy.close()
+
+
+async def test_database_and_sidecars_are_owner_only(tmp_path) -> None:
+    path = tmp_path / "nested" / "private.db"
+    database = Database(path, readers=1)
+    await database.connect()
+    try:
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        for suffix in ("-wal", "-shm"):
+            sidecar = path.with_name(path.name + suffix)
+            assert sidecar.exists(), f"{suffix} sidecar missing"
+            assert stat.S_IMODE(sidecar.stat().st_mode) == 0o600
+    finally:
+        await database.close()
+
+
+async def test_backup_is_atomic_and_leaves_no_temp_file(db, repo, make_message, tmp_path) -> None:
+    await repo.insert_many([make_message(message_id=1)])
+    destination = tmp_path / "backups" / "statisbot-2026-06-01.db"
+
+    await db.backup_to(destination)
+
+    assert [path.name for path in destination.parent.iterdir()] == [destination.name]
+    assert stat.S_IMODE(destination.stat().st_mode) == 0o600
+
+
+async def test_forget_removes_orphaned_edits_without_owner_or_date(repo, db, make_message) -> None:
+    await repo.insert_many([make_message(message_id=1, user_id=1)])
+    await repo.apply_edit(-100, 1, "editado", datetime(2026, 6, 1, 11, tzinfo=UTC))
+    await db.execute(
+        """
+        INSERT INTO message_edits (chat_id, message_id, old_text, new_text, edited_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (-100, 99, "viejo", "nuevo", "2026-06-01T10:00:00.000Z"),
+    )
+    assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 2
+
+    await repo.forget_user([-100], 1)
+
+    assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 0
+
+
+async def test_forget_leaves_a_minimal_tombstone(db, repo, make_message) -> None:
+    users = UserRepository(db)
+    await users.touch(-100, 1, "pablo", "pablo", datetime(2026, 5, 1, tzinfo=UTC))
+    await repo.insert_many([make_message(message_id=1, user_id=1)])
+
+    before = iso_utc(datetime.now(UTC))
+    await repo.forget_user([-100], 1)
+    after = iso_utc(datetime.now(UTC))
+
+    row = await db.fetchone(
+        """
+        SELECT username, handle, opted_out, first_seen, last_seen
+        FROM users WHERE chat_id = ? AND user_id = ?
+        """,
+        (-100, 1),
+    )
+    assert row is not None
+    assert (row["username"], row["handle"], row["opted_out"]) == ("", None, 1)
+    assert row["first_seen"] == row["last_seen"]
+    assert before <= row["first_seen"] <= after
+
+
+async def test_timezone_change_recomputes_local_fields(tmp_path, make_message) -> None:
+    path = tmp_path / "tz.db"
+    instant = datetime(2026, 6, 1, 23, 30, tzinfo=UTC)
+
+    # 23:30 UTC is already the next day in Madrid (CEST, UTC+2).
+    madrid = AppContext.build(settings("Europe/Madrid"), db=Database(path, readers=1))
+    await madrid.start()
+    await madrid.messages.insert_many([make_message(message_id=1, ts_utc=instant)])
+    await madrid.stop()
+
+    utc = AppContext.build(settings("UTC"), db=Database(path, readers=1))
+    await utc.start()
+    try:
+        row = await utc.db.fetchone(
+            "SELECT local_date, local_hour FROM messages WHERE message_id = 1"
+        )
+        assert row is not None
+        assert (row["local_date"], row["local_hour"]) == ("2026-06-01", 23)
+        assert await utc.db.scalar("SELECT value FROM app_meta WHERE key = 'tz'") == "UTC"
+    finally:
+        await utc.stop()
+
+
+async def test_timezone_is_recorded_on_the_first_start(tmp_path, make_message) -> None:
+    app = AppContext.build(settings("Europe/Madrid"), db=Database(tmp_path / "tz.db", readers=1))
+    await app.start()
+    try:
+        assert await app.db.scalar("SELECT value FROM app_meta WHERE key = 'tz'") == "Europe/Madrid"
+    finally:
+        await app.stop()
+
+
+async def test_database_refuses_to_chmod_a_system_directory() -> None:
+    # A db_path directly under /tmp must not lock down /tmp for everyone.
+    db = Database("/tmp/statisbot-guard.db", readers=1)
+    with pytest.raises(RuntimeError, match="system directory"):
+        await db.connect()

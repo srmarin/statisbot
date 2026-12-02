@@ -7,13 +7,21 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from statisbot.config import Settings
 from statisbot.domain.models import Message
-from statisbot.services.llm import Completion, LLMGateway, Role
+from statisbot.domain.time import iso_utc
+from statisbot.services.llm import (
+    FINAL_SYSTEM,
+    Completion,
+    LLMGateway,
+    OpenRouterClient,
+    Role,
+)
 
 
 class FakeCatalog:
@@ -397,4 +405,198 @@ async def test_summary_deadline_returns_none_promptly(db) -> None:
     elapsed = time.monotonic() - started
 
     assert elapsed < 1.0  # the 5s call was cut short, not awaited
-    assert await db.fetchone("SELECT * FROM llm_usage") is None
+    # A cancelled call keeps its reservation: it may already be billing, and a
+    # later call reclaims the row once it expires.
+    row = await db.fetchone("SELECT * FROM llm_usage")
+    assert row is not None
+    assert row["status"] == "reserved"
+    assert row["reserved_until"] is not None
+
+
+async def test_missing_usage_is_estimated_not_recorded_as_free(db) -> None:
+    catalog = FakeCatalog(["unknown/model"], {"unknown/model": (0.0, 0.0)})
+    client = FakeClient(
+        script={
+            "unknown/model": Completion(
+                text="resumen",
+                prompt_tokens=None,
+                completion_tokens=None,
+                model="unknown/model",
+                cost=None,
+            )
+        }
+    )
+    llm = gateway(
+        db,
+        catalog,
+        client,
+        settings_override=settings(monthly_budget_usd=100.0, unknown_cost_price_per_m=1_000.0),
+    )
+
+    assert await llm.summarize(messages(2)) == "resumen"
+
+    row = await db.fetchone("SELECT * FROM llm_usage")
+    assert row is not None
+    assert row["status"] == "final"
+    # Tokens are estimated from the request, not left at zero.
+    user = "pablo: mensaje 0\npablo: mensaje 1"
+    expected_prompt = max(1, (len(FINAL_SYSTEM) + len(user)) // 4)
+    assert row["prompt_tokens"] == expected_prompt
+    assert row["completion_tokens"] == 400  # max_tokens of the final call
+    expected_cost = expected_prompt * 1_000 / 1e6 + 400 * 1_000 / 1e6
+    assert row["cost_usd"] == pytest.approx(expected_cost)
+    assert row["cost_usd"] > 0.0
+
+
+async def test_openrouter_completion_without_usage_reports_none(db) -> None:
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="hola"), finish_reason="stop")],
+        usage=None,
+        model="some/model",
+    )
+
+    class FakeCompletions:
+        async def create(self, **kwargs) -> object:
+            return response
+
+    client = OpenRouterClient(
+        api_key="k",
+        base_url="http://example.invalid",
+        app_url="u",
+        app_title="t",
+        timeout=5.0,
+    )
+    client._client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+
+    completion = await client.complete(
+        model="some/model",
+        system="s",
+        user="u",
+        temperature=0.0,
+        max_tokens=10,
+        extra_body={},
+    )
+
+    assert completion.prompt_tokens is None
+    assert completion.completion_tokens is None
+    assert completion.cost is None
+
+
+async def test_concurrent_summaries_reserve_budget_before_calling(db) -> None:
+    """Only one of two racing calls may spend the last of the budget."""
+    catalog = FakeCatalog(["expensive/model"], {"expensive/model": (1_000.0, 1_000.0)})
+    client = FakeClient(delay=0.05, cost=0.05)
+    llm = gateway(
+        db,
+        catalog,
+        client,
+        settings_override=settings(monthly_budget_usd=0.6),
+    )
+
+    results = await asyncio.gather(
+        llm.summarize(messages(2), chat_id=-100),
+        llm.summarize(messages(2), chat_id=-100),
+    )
+
+    assert sum(result is not None for result in results) == 1
+    assert len(client.calls) == 1
+    spent = await db.scalar("SELECT COALESCE(SUM(cost_usd), 0) FROM llm_usage")
+    assert spent == pytest.approx(0.05)
+    assert spent <= 0.6
+    assert await db.scalar("SELECT COUNT(*) FROM llm_usage WHERE status = 'reserved'") == 0
+
+
+async def test_expired_reservation_is_deleted_before_reserving(db) -> None:
+    catalog = FakeCatalog(["cheap/model"], {"cheap/model": (0.02, 0.2)})
+    client = FakeClient()
+    llm = gateway(db, catalog, client, settings_override=settings(monthly_budget_usd=1.0))
+
+    expired = datetime.now(UTC) - timedelta(hours=2)
+    await db.execute(
+        """
+        INSERT INTO llm_usage (
+            chat_id, role, model, prompt_tokens, completion_tokens, cost_usd,
+            created_at, status, reserved_until
+        ) VALUES (?, ?, ?, 0, 0, 50.0, ?, 'reserved', ?)
+        """,
+        (-100, "fast", "stale/model", iso_utc(expired), iso_utc(expired)),
+    )
+
+    assert await llm.summarize(messages(2)) == "resumen"
+
+    rows = await db.fetchall("SELECT * FROM llm_usage")
+    assert len(rows) == 1
+    assert rows[0]["status"] == "final"
+    assert rows[0]["model"] == "cheap/model"
+
+
+async def test_exhausted_budget_inserts_no_reservation(db) -> None:
+    client = FakeClient()
+    llm = gateway(
+        db,
+        FakeCatalog(["cheap/model"]),
+        client,
+        settings_override=settings(monthly_budget_usd=1.0),
+    )
+    await db.execute(
+        """
+        INSERT INTO llm_usage (
+            chat_id, role, model, prompt_tokens, completion_tokens, cost_usd, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (-100, "fast", "x", 0, 0, 2.0, datetime.now(UTC).isoformat()),
+    )
+
+    assert await llm.summarize(messages(2)) is None
+    assert client.calls == []
+
+    rows = await db.fetchall("SELECT * FROM llm_usage")
+    assert len(rows) == 1
+    assert rows[0]["status"] == "final"
+
+
+async def test_failed_call_leaves_a_reservation_that_expires(db) -> None:
+    catalog = FakeCatalog(["broken/model"])
+    client = FakeClient(failing={"broken/model"})
+    llm = gateway(db, catalog, client)
+
+    assert await llm.summarize(messages(2)) is None
+
+    row = await db.fetchone("SELECT * FROM llm_usage")
+    assert row is not None
+    assert row["status"] == "reserved"
+    assert row["reserved_until"] is not None
+    reservation_id = row["id"]
+
+    # Expire it, then let the provider work again.
+    await db.execute(
+        "UPDATE llm_usage SET reserved_until = ? WHERE id = ?",
+        (iso_utc(datetime.now(UTC) - timedelta(hours=2)), reservation_id),
+    )
+    client.failing = set()
+
+    assert await llm.summarize(messages(2)) == "resumen"
+
+    rows = await db.fetchall("SELECT * FROM llm_usage")
+    assert len(rows) == 1
+    assert rows[0]["status"] == "final"
+    assert rows[0]["reserved_until"] is None
+    assert await db.scalar("SELECT COUNT(*) FROM llm_usage WHERE status = 'reserved'") == 0
+
+
+async def test_circuit_broken_call_releases_its_reservation(db) -> None:
+    catalog = FakeCatalog(["broken/model"])
+    client = FakeClient(failing={"broken/model"})
+    llm = gateway(db, catalog, client)
+
+    for _ in range(3):
+        assert await llm.summarize(messages(2)) is None
+
+    assert await db.scalar("SELECT COUNT(*) FROM llm_usage") == 3
+    calls_before = len(client.calls)
+
+    assert await llm.summarize(messages(2)) is None
+    # No request left the process, so the fourth reservation was released
+    # instead of being charged for nothing.
+    assert len(client.calls) == calls_before
+    assert await db.scalar("SELECT COUNT(*) FROM llm_usage") == 3

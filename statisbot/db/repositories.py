@@ -191,9 +191,12 @@ class MessageRepository:
 
         One transaction, so a crash cannot leave a user half-forgotten and
         still counted in some group. Audit rows written before ``user_id``
-        existed are matched through their message. The users row is kept but
-        anonymised and marked as opted out, so future ingest refuses to store
-        the user again. Returns the number of messages removed.
+        existed are matched through their message, and rows that predate both
+        the owner and the local date columns are removed as orphans: they cannot
+        be attributed to anyone, so they must not be the one thing that survives
+        /forget. The users row is kept but anonymised and marked as opted out,
+        so future ingest refuses to store the user again. Returns the number of
+        messages removed.
         """
         stamp = iso_utc(datetime.now(UTC))
         deleted = 0
@@ -213,6 +216,15 @@ class MessageRepository:
                     """,
                     (chat_id, user_id, chat_id, user_id),
                 )
+                # Pre-v3 rows have no owner and no date, so no other clause can
+                # ever match them. They survive retention only by accident.
+                await connection.execute(
+                    """
+                    DELETE FROM message_edits
+                    WHERE chat_id = ? AND user_id IS NULL AND local_date IS NULL
+                    """,
+                    (chat_id,),
+                )
                 cursor = await connection.execute(
                     "DELETE FROM messages WHERE chat_id = ? AND user_id = ?",
                     (chat_id, user_id),
@@ -227,6 +239,7 @@ class MessageRepository:
                         username = excluded.username,
                         handle = excluded.handle,
                         opted_out = excluded.opted_out,
+                        first_seen = excluded.first_seen,
                         last_seen = excluded.last_seen
                     """,
                     (chat_id, user_id, stamp, stamp),
@@ -249,6 +262,24 @@ class MessageRepository:
                 (cutoff.isoformat(),),
             )
             return messages.rowcount, edits.rowcount
+
+    async def purge_usage_before(self, cutoff: date) -> int:
+        """Retention for the LLM spend ledger.
+
+        The ledger carries chat ids but no message text; keeping rows past the
+        retention window would still let cost be tied back to a person.
+        """
+        return await self._db.execute(
+            "DELETE FROM llm_usage WHERE created_at < ?",
+            (cutoff.isoformat(),),
+        )
+
+    async def purge_job_runs_before(self, cutoff: date) -> int:
+        """Retention for the scheduled-run ledger."""
+        return await self._db.execute(
+            "DELETE FROM job_runs WHERE run_date < ?",
+            (cutoff.isoformat(),),
+        )
 
     async def counts_by_user(
         self,
@@ -331,6 +362,17 @@ class UserRepository:
             (chat_id, user_id),
         )
         return bool(value)
+
+    async def prune_stale(self, cutoff: date) -> int:
+        """Retention: drop users not seen since ``cutoff``.
+
+        Opted-out tombstones are kept forever: deleting one would let the next
+        message from that user be stored again, silently breaking /forget.
+        """
+        return await self._db.execute(
+            "DELETE FROM users WHERE opted_out = 0 AND last_seen < ?",
+            (cutoff.isoformat(),),
+        )
 
     async def set_opted_out(
         self,

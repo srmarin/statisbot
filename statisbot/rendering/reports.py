@@ -182,10 +182,23 @@ def privacy_text(retention_days: int, policy: str) -> str:
     )
 
 
-def forget_text(deleted: int) -> str:
+def forget_text(deleted: int, scrubbed: int = 0, failed: int = 0) -> str:
+    if failed:
+        # Never claim the backups are clean when one could not even be opened.
+        backups = (
+            f"⚠️ No he podido abrir {failed} {plural(failed, 'copia')} de seguridad, "
+            "así que puede que tus datos sigan ahí. Avisa a un administrador para "
+            "que lo revise."
+        )
+    else:
+        backups = (
+            f"También los he borrado de {scrubbed} {plural(scrubbed, 'copia')} de seguridad."
+            if scrubbed
+            else "También los he borrado de las copias de seguridad."
+        )
     return (
         f"🧹 He borrado {_messages(deleted)} tuyos de todos los chats donde estoy.\n\n"
-        "También los he borrado de las copias de seguridad.\n\n"
+        f"{backups}\n\n"
         "A partir de ahora no guardaré nada de lo que escribas."
     )
 

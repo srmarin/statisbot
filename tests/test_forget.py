@@ -10,13 +10,57 @@ from __future__ import annotations
 import stat
 from datetime import UTC, date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
+from statisbot.config import Settings
+from statisbot.context import AppContext
 from statisbot.db.connection import Database
 from statisbot.db.repositories import MessageRepository
+from statisbot.handlers.privacy import PrivacyHandlers
+from statisbot.rendering.reports import forget_text
 from statisbot.services.backups import prune_expired_backups, scrub_user_from_backups
 
 CHAT_ID = -100
 SECRET = "ultra-secreto-3f9a2b"
+
+
+def settings(tmp_path: Path) -> Settings:
+    return Settings(
+        telegram={"bot_token": "123:abc", "allowed_chat_ids": {CHAT_ID}},
+        app={"db_path": tmp_path / "live.db"},
+    )
+
+
+class FakeMessage:
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+        self.reply_markup = None
+
+    async def reply_text(self, text: str, reply_markup=None, **kwargs: object) -> None:
+        self.texts.append(text)
+        self.reply_markup = reply_markup
+
+
+class FakeQuery:
+    def __init__(self, data: str) -> None:
+        self.data = data
+        self.answers: list[tuple[str, bool]] = []
+        self.edited: list[str] = []
+
+    async def answer(self, text: str = "", show_alert: bool = False) -> None:
+        self.answers.append((text, show_alert))
+
+    async def edit_message_text(self, text: str, **kwargs: object) -> None:
+        self.edited.append(text)
+
+
+def fake_update(user_id: int, query: FakeQuery | None = None) -> SimpleNamespace:
+    return SimpleNamespace(
+        callback_query=query,
+        effective_chat=SimpleNamespace(id=CHAT_ID),
+        effective_user=SimpleNamespace(id=user_id),
+        effective_message=FakeMessage(),
+    )
 
 
 def _db_bytes(path: Path) -> bytes:
@@ -85,7 +129,8 @@ async def test_forget_scrubs_every_backup(tmp_path: Path, make_message) -> None:
         await repo.forget_user([CHAT_ID], 1)
         await database.vacuum()
 
-        assert await scrub_user_from_backups(backup_dir, [CHAT_ID], 1) == 1
+        scrub = await scrub_user_from_backups(backup_dir, [CHAT_ID], 1)
+        assert (scrub.scrubbed, scrub.failed) == (1, 0)
     finally:
         await database.close()
 
@@ -97,9 +142,29 @@ async def test_scrub_skips_a_corrupt_backup(tmp_path: Path) -> None:
     backup_dir = tmp_path / "backups"
     backup_dir.mkdir()
     (backup_dir / "statisbot-2026-01-01.db").write_bytes(b"not a database")
+    # An interrupted atomic backup must never be treated as a snapshot.
+    (backup_dir / "statisbot-2026-01-02.db.tmp").write_bytes(b"half written")
 
-    assert await scrub_user_from_backups(backup_dir, [CHAT_ID], 1) == 0
+    scrub = await scrub_user_from_backups(backup_dir, [CHAT_ID], 1)
+
+    assert (scrub.scrubbed, scrub.failed) == (0, 1)
+    assert scrub.failed_paths == (backup_dir / "statisbot-2026-01-01.db",)
     assert (backup_dir / "statisbot-2026-01-01.db").exists()
+    assert (backup_dir / "statisbot-2026-01-02.db.tmp").exists()
+
+
+async def test_forget_text_reports_unreadable_backups(tmp_path: Path) -> None:
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    (backup_dir / "statisbot-2026-01-01.db").write_bytes(b"not a database")
+
+    scrub = await scrub_user_from_backups(backup_dir, [CHAT_ID], 1)
+    text = forget_text(1, scrub.scrubbed, scrub.failed)
+
+    assert scrub.failed == 1
+    assert "1 copia" in text
+    assert "administrador" in text
+    assert "También los he borrado" not in text
 
 
 def test_prune_expired_backups_keeps_recent_files(tmp_path: Path) -> None:
@@ -143,3 +208,64 @@ async def test_forget_user_covers_every_allowed_chat(db, make_message) -> None:
         "SELECT chat_id FROM users WHERE user_id = 1 ORDER BY chat_id",
     )
     assert [row["chat_id"] for row in rows] == [-200, -100]
+
+
+async def test_forget_confirmation_is_bound_to_the_requester(
+    db, make_message, tmp_path: Path
+) -> None:
+    app = AppContext.build(settings(tmp_path), db=db)
+    await app.messages.insert_many([make_message(message_id=1, user_id=1)])
+    handler = PrivacyHandlers(app)
+
+    requester = fake_update(1)
+    await handler.forget(requester, SimpleNamespace())
+
+    buttons = requester.effective_message.reply_markup.inline_keyboard[0]
+    assert {button.callback_data for button in buttons} == {"forget:yes:1", "forget:no:1"}
+
+    # Someone else taps "yes": nothing is deleted and the tap is refused.
+    other = fake_update(2, FakeQuery("forget:yes:1"))
+    await handler.forget_callback(other, SimpleNamespace())
+
+    assert other.callback_query.answers == [("Este botón no es para ti.", True)]
+    assert other.callback_query.edited == []
+    assert await app.messages.count(CHAT_ID) == 1
+
+    # The requester taps "yes": the deletion runs.
+    owner = fake_update(1, FakeQuery("forget:yes:1"))
+    await handler.forget_callback(owner, SimpleNamespace())
+
+    assert await app.messages.count(CHAT_ID) == 0
+    assert owner.callback_query.edited
+    assert "He borrado 1 mensaje" in owner.callback_query.edited[0]
+
+
+async def test_forget_rejects_malformed_callback_data(db, tmp_path: Path) -> None:
+    app = AppContext.build(settings(tmp_path), db=db)
+    handler = PrivacyHandlers(app)
+
+    for data in ("forget:yes", "forget:maybe:1", "forget:yes:abc", "forget:yes:1:extra"):
+        update = fake_update(1, FakeQuery(data))
+        await handler.forget_callback(update, SimpleNamespace())
+
+        assert update.callback_query.answers == [("", False)]
+        assert update.callback_query.edited == []
+
+
+async def test_forget_still_replies_when_vacuum_fails(
+    db, make_message, tmp_path: Path, monkeypatch
+) -> None:
+    app = AppContext.build(settings(tmp_path), db=db)
+    await app.messages.insert_many([make_message(message_id=1, user_id=1)])
+
+    async def vacuum_fails() -> bool:
+        return False
+
+    monkeypatch.setattr(db, "vacuum", vacuum_fails)
+
+    update = fake_update(1, FakeQuery("forget:yes:1"))
+    await PrivacyHandlers(app).forget_callback(update, SimpleNamespace())
+
+    # The rows are gone and the user is told so; only the physical rebuild failed.
+    assert await app.messages.count(CHAT_ID) == 0
+    assert update.callback_query.edited

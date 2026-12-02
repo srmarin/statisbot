@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 
 from pydantic import ValidationError
@@ -18,6 +19,10 @@ EXIT_CONFIG = 2
 
 
 def main() -> int:
+    # The database holds plaintext message history. Create every file and
+    # directory owner-only from the very first write, before load_settings can
+    # create anything. Database.connect() also enforces the mode explicitly.
+    os.umask(0o077)
     try:
         settings = load_settings()
     except ValidationError as exc:

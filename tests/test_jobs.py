@@ -12,6 +12,7 @@ import pytest
 
 from statisbot.config import Settings
 from statisbot.context import AppContext
+from statisbot.domain.time import iso_utc
 from statisbot.handlers.jobs import JobRunner, rotate_backups
 
 CHAT_ID = -100
@@ -121,6 +122,14 @@ def test_rotate_backups_rejects_zero(tmp_path: Path) -> None:
         rotate_backups(tmp_path, keep=0)
 
 
+def test_rotate_backups_ignores_an_interrupted_temp_file(tmp_path: Path) -> None:
+    (tmp_path / "statisbot-2026-01-01.db").write_text("x")
+    (tmp_path / "statisbot-2026-01-02.db.tmp").write_text("half written")
+
+    assert rotate_backups(tmp_path, keep=1) == 0
+    assert (tmp_path / "statisbot-2026-01-02.db.tmp").exists()
+
+
 async def test_backup_writes_a_file(db, make_message, tmp_path: Path) -> None:
     app = AppContext.build(settings(db_path=tmp_path / "live.db"), db=db)
     await app.messages.insert_many([make_message(message_id=1)])
@@ -141,11 +150,114 @@ async def test_retention_prunes_backups_older_than_the_window(db, tmp_path: Path
     recent = app.clock.today() - timedelta(days=1)
     (backup_dir / f"statisbot-{old.isoformat()}.db").write_text("x")
     (backup_dir / f"statisbot-{recent.isoformat()}.db").write_text("x")
+    (backup_dir / f"statisbot-{old.isoformat()}.db.tmp").write_text("x")
 
     await JobRunner(app).retention(SimpleNamespace())
 
     remaining = sorted(path.name for path in backup_dir.glob("statisbot-*.db"))
     assert remaining == [f"statisbot-{recent.isoformat()}.db"]
+    # An interrupted atomic backup is not a snapshot and must not be pruned.
+    assert (backup_dir / f"statisbot-{old.isoformat()}.db.tmp").exists()
+
+
+async def test_retention_prunes_stale_users_but_keeps_tombstones(db) -> None:
+    app = AppContext.build(settings(retention_days=30), db=db)
+    today = app.clock.today()
+    old = datetime.combine(today - timedelta(days=60), time.min, tzinfo=UTC)
+    recent = datetime.combine(today - timedelta(days=1), time.min, tzinfo=UTC)
+
+    await app.users.touch(CHAT_ID, 1, "viejo", None, old)
+    await app.users.touch(CHAT_ID, 2, "reciente", None, recent)
+    await app.users.touch(CHAT_ID, 3, "olvidado", None, recent)
+    await db.execute(
+        "UPDATE users SET opted_out = 1, last_seen = ? WHERE chat_id = ? AND user_id = ?",
+        (iso_utc(old), CHAT_ID, 3),
+    )
+
+    await JobRunner(app).retention(SimpleNamespace())
+
+    rows = await db.fetchall("SELECT user_id FROM users ORDER BY user_id")
+    assert [row["user_id"] for row in rows] == [2, 3]
+
+
+async def test_retention_prunes_llm_usage_and_job_runs(db) -> None:
+    app = AppContext.build(settings(retention_days=30), db=db)
+    today = app.clock.today()
+    # The ledger floor is 90 days even when message retention is shorter.
+    old = datetime.combine(today - timedelta(days=120), time.min, tzinfo=UTC)
+    recent = datetime.combine(today - timedelta(days=1), time.min, tzinfo=UTC)
+
+    for stamp, cost in ((old, 0.01), (recent, 0.02)):
+        await db.execute(
+            """
+            INSERT INTO llm_usage (
+                chat_id, role, model, prompt_tokens, completion_tokens, cost_usd, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (CHAT_ID, "fast", "test/model", 1, 2, cost, iso_utc(stamp)),
+        )
+    old_day = today - timedelta(days=120)
+    recent_day = today - timedelta(days=1)
+    assert await app.jobs.try_acquire("daily:old", old_day, old)
+    assert await app.jobs.try_acquire("daily:recent", recent_day, recent)
+    await app.jobs.mark_done("daily:recent", recent_day, recent)
+
+    await JobRunner(app).retention(SimpleNamespace())
+
+    assert await db.scalar("SELECT COUNT(*) FROM llm_usage") == 1
+    assert await db.scalar("SELECT cost_usd FROM llm_usage") == 0.02
+    assert await db.scalar("SELECT COUNT(*) FROM job_runs") == 1
+    assert await app.jobs.last_run("daily:old") is None
+    assert await app.jobs.last_run("daily:recent") == recent_day
+
+
+async def test_retention_zero_days_keeps_current_ledgers(db) -> None:
+    """Message retention must not wipe the budget ledger or yesterday's claim."""
+    app = AppContext.build(settings(retention_days=0), db=db)
+    today = app.clock.today()
+    now = app.clock.now()
+
+    await db.execute(
+        """
+        INSERT INTO llm_usage (
+            chat_id, role, model, prompt_tokens, completion_tokens, cost_usd, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (CHAT_ID, "fast", "test/model", 1, 2, 0.02, iso_utc(now)),
+    )
+    recent_day = today - timedelta(days=1)
+    assert await app.jobs.try_acquire("daily:recent", recent_day, now)
+    await app.jobs.mark_done("daily:recent", recent_day, now)
+
+    old = datetime.combine(today - timedelta(days=120), time.min, tzinfo=UTC)
+    old_day = today - timedelta(days=120)
+    await db.execute(
+        """
+        INSERT INTO llm_usage (
+            chat_id, role, model, prompt_tokens, completion_tokens, cost_usd, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (CHAT_ID, "fast", "test/model", 1, 2, 0.01, iso_utc(old)),
+    )
+    assert await app.jobs.try_acquire("daily:old", old_day, old)
+    await app.jobs.mark_done("daily:old", old_day, old)
+
+    await JobRunner(app).retention(SimpleNamespace())
+
+    assert await db.scalar("SELECT COUNT(*) FROM llm_usage") == 1
+    assert await app.jobs.last_run("daily:recent") == recent_day
+    assert await app.jobs.last_run("daily:old") is None
+
+
+async def test_retention_completes_when_vacuum_fails(db, monkeypatch) -> None:
+    app = AppContext.build(settings(retention_days=30), db=db)
+
+    async def vacuum_fails() -> bool:
+        return False
+
+    monkeypatch.setattr(db, "vacuum", vacuum_fails)
+
+    await JobRunner(app).retention(SimpleNamespace())
 
 
 # -- delivery state ------------------------------------------------------

@@ -8,8 +8,8 @@ matters operationally:
 * requests carry ``provider.zdr``, ``data_collection: deny`` and a price-sorted
   routing preference capped by the role's maximum price;
 * failures advance to the next model, with a circuit breaker per model;
-* every call is priced and written to ``llm_usage``, and a monthly cap refuses
-  new work instead of quietly billing;
+* every call reserves its worst-case cost in ``llm_usage`` before it is sent,
+  and the monthly cap refuses work whose reservation would not fit;
 * long conversations are map-reduced so a busy day cannot blow the context.
 """
 
@@ -42,6 +42,10 @@ class Role(StrEnum):
 MAX_TEXT_CHARS = 500
 FAILURE_THRESHOLD = 3
 COOLDOWN = timedelta(minutes=5)
+# How long a reserved-but-unfinished call keeps counting against the budget.
+# A crashed or cancelled call leaves its reservation behind; the next call
+# deletes it once this window has passed.
+RESERVATION_TTL = timedelta(hours=1)
 # Finish reasons that mean the provider did not produce the text we asked for.
 # Counting them as a failure makes the gateway fail over instead of returning an
 # empty paragraph (or a tool-call payload) as if it were a summary.
@@ -65,8 +69,11 @@ REDUCE_SYSTEM = (
 @dataclass(frozen=True, slots=True)
 class Completion:
     text: str
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
+    # ``None`` means the provider did not report usage, which is different from
+    # a genuine zero. The gateway prices such a call from the request instead of
+    # recording it as free.
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
     # Filled in by the provider adapter when it knows them. ``cost`` is the
     # exact amount charged, which is the only reliable figure when a preset
     # hides the underlying model.
@@ -155,8 +162,8 @@ class OpenRouterClient:
         usage = response.usage
         return Completion(
             text=(choice.message.content or "").strip(),
-            prompt_tokens=int(usage.prompt_tokens) if usage else 0,
-            completion_tokens=int(usage.completion_tokens) if usage else 0,
+            prompt_tokens=int(usage.prompt_tokens) if usage is not None else None,
+            completion_tokens=int(usage.completion_tokens) if usage is not None else None,
             model=response.model,
             cost=_usage_cost(usage),
             finish_reason=choice.finish_reason,
@@ -192,6 +199,9 @@ class LLMGateway:
         self._client = client
         self._failures: dict[str, int] = {}
         self._blocked_until: dict[str, datetime] = {}
+        # Serialises "read committed spend, then reserve" so two concurrent
+        # summaries cannot both see the same remaining budget.
+        self._budget_lock = asyncio.Lock()
 
     # -- public ------------------------------------------------------------
 
@@ -306,16 +316,24 @@ class LLMGateway:
     ) -> str | None:
         # Checked per call, not once per summary: a map-reduce run makes several
         # calls and must not overshoot the monthly cap mid-way.
-        if await self.spent_this_month() >= self._settings.llm.monthly_budget_usd:
-            logger.warning("monthly LLM budget exhausted; refusing further calls")
-            return None
-
         candidates = (await self.candidates_for(role, min_completion_tokens=max_tokens))[
             : self._settings.llm.max_candidates
         ]
+        if not candidates:
+            return None
+
+        # Reserve the worst case before the provider sees the request, so two
+        # calls racing for the last dollars cannot both be approved and then
+        # overshoot.
+        reservation_id = await self._reserve(chat_id, role, candidates, system, user, max_tokens)
+        if reservation_id is None:
+            return None
+
+        attempted = False
         for model in candidates:
             if self._is_blocked(model):
                 continue
+            attempted = True
             try:
                 result = await self._client.complete(
                     model=model,
@@ -344,11 +362,150 @@ class LLMGateway:
 
             self._failures.pop(model, None)
             self._blocked_until.pop(model, None)
-            await self._record_usage(model, role, chat_id, result)
+            await self._finalise_usage(
+                reservation_id,
+                model,
+                result,
+                system=system,
+                user=user,
+                max_tokens=max_tokens,
+            )
             return result.text
 
-        logger.warning("no model available for role %s", role)
+        if not attempted:
+            # No request left this process, so the reservation never bought a
+            # call; release it instead of charging the budget for nothing.
+            await self._release_reservation(reservation_id)
+            logger.warning("every candidate for role %s is circuit-broken", role)
+            return None
+
+        # Every attempt failed. The reservation stays and expires after
+        # RESERVATION_TTL; the next call deletes it before reserving again.
+        logger.warning(
+            "no model available for role %s; reservation %s left to expire",
+            role,
+            reservation_id,
+        )
         return None
+
+    # -- budget reservation ------------------------------------------------
+
+    async def _reserve(
+        self,
+        chat_id: int | None,
+        role: Role,
+        candidates: Sequence[str],
+        system: str,
+        user: str,
+        max_tokens: int,
+    ) -> int | None:
+        """Write a worst-case reservation row under the budget lock.
+
+        Returns its id, or ``None`` when the call must not happen. The lock is
+        released before the network call, so a slow provider never blocks other
+        summaries.
+        """
+        reserve = await self._reservation_amount(candidates, system, user, max_tokens)
+        now = datetime.now(UTC)
+        budget = self._settings.llm.monthly_budget_usd
+
+        async with self._budget_lock:
+            try:
+                await self._db.execute(
+                    """
+                    DELETE FROM llm_usage
+                    WHERE status = 'reserved'
+                      AND reserved_until IS NOT NULL
+                      AND reserved_until < ?
+                    """,
+                    (iso_utc(now),),
+                )
+                spent = await self.spent_this_month()
+            except Exception:
+                logger.exception("could not read the LLM budget; refusing the call")
+                return None
+
+            # ``spent`` already includes live reservations, so the comparison is
+            # against committed spend, not just money already billed.
+            if spent + reserve > budget:
+                logger.warning(
+                    "monthly LLM budget exhausted: $%.6f committed + $%.6f reserve "
+                    "would exceed $%.6f",
+                    spent,
+                    reserve,
+                    budget,
+                )
+                return None
+
+            try:
+                return await self._insert_reservation(chat_id, role, candidates[0], reserve, now)
+            except Exception:
+                logger.exception(
+                    "could not reserve $%.6f of the LLM budget; refusing the call",
+                    reserve,
+                )
+                return None
+
+    async def _reservation_amount(
+        self,
+        candidates: Sequence[str],
+        system: str,
+        user: str,
+        max_tokens: int,
+    ) -> float:
+        """Worst-case cost of the call, at the most expensive candidate's rates."""
+        estimated_prompt_tokens = max(1, (len(system) + len(user)) // 4)
+        prompt_price = await self._max_price(candidates, completion=False)
+        completion_price = await self._max_price(candidates, completion=True)
+        return (
+            estimated_prompt_tokens * prompt_price / 1_000_000
+            + max_tokens * completion_price / 1_000_000
+        )
+
+    async def _max_price(self, candidates: Sequence[str], *, completion: bool) -> float:
+        """Highest finite known price among ``candidates``, or the ceiling rate."""
+        prices: list[float] = []
+        for model in candidates:
+            prompt_price, completion_price = await self._catalog.price_of(model)
+            price = completion_price if completion else prompt_price
+            if math.isfinite(price) and price > 0.0:
+                prices.append(price)
+        if not prices:
+            return self._settings.llm.unknown_cost_price_per_m
+        return max(prices)
+
+    async def _insert_reservation(
+        self,
+        chat_id: int | None,
+        role: Role,
+        model: str,
+        reserve: float,
+        now: datetime,
+    ) -> int:
+        async with self._db.transaction() as connection:
+            cursor = await connection.execute(
+                """
+                INSERT INTO llm_usage (
+                    chat_id, role, model, prompt_tokens, completion_tokens, cost_usd,
+                    created_at, status, reserved_until
+                ) VALUES (?, ?, ?, 0, 0, ?, ?, 'reserved', ?)
+                """,
+                (
+                    chat_id,
+                    role,
+                    model,
+                    reserve,
+                    iso_utc(now),
+                    iso_utc(now + RESERVATION_TTL),
+                ),
+            )
+            reservation_id = cursor.lastrowid
+        if reservation_id is None:
+            raise RuntimeError("reservation insert did not return an id")
+        return int(reservation_id)
+
+    async def _release_reservation(self, reservation_id: int) -> None:
+        await self._db.execute("DELETE FROM llm_usage WHERE id = ?", (reservation_id,))
 
     async def candidates_for(self, role: str, *, min_completion_tokens: int = 0) -> list[str]:
         preset = self._settings.llm.model.strip()
@@ -397,50 +554,69 @@ class LLMGateway:
             self._blocked_until[model] = datetime.now(UTC) + COOLDOWN
         logger.warning("model %s failed (%s/%s): %s", model, failures, FAILURE_THRESHOLD, exc)
 
-    async def _record_usage(
+    async def _finalise_usage(
         self,
-        model: str,
-        role: Role,
-        chat_id: int | None,
+        reservation_id: int,
+        requested_model: str,
         completion: Completion,
+        *,
+        system: str,
+        user: str,
+        max_tokens: int,
     ) -> None:
-        served = completion.model or model
+        """Turn the reservation row into the billed one, in place."""
+        served = completion.model or requested_model
+        prompt_tokens, completion_tokens, cost = await self._final_cost(
+            served,
+            completion,
+            system=system,
+            user=user,
+            max_tokens=max_tokens,
+        )
+        # The provider's own figure is the only reliable one (a preset hides
+        # the underlying model), so it wins over any price maths.
         if completion.cost is not None:
             cost = completion.cost
-        else:
-            prompt_price, completion_price = await self._catalog.price_of(served)
-            if prompt_price == 0.0 and completion_price == 0.0:
-                # Never record an unknown call as free: that is a budget bypass.
-                rate = self._settings.llm.unknown_cost_price_per_m
-                tokens = completion.prompt_tokens + completion.completion_tokens
-                cost = tokens * rate / 1_000_000
-                logger.warning(
-                    "no cost metadata for %s; estimating at $%.2f/M (%s tokens)",
-                    served,
-                    rate,
-                    tokens,
-                )
-            else:
-                cost = (
-                    completion.prompt_tokens * prompt_price / 1_000_000
-                    + completion.completion_tokens * completion_price / 1_000_000
-                )
         await self._db.execute(
             """
-            INSERT INTO llm_usage (
-                chat_id, role, model, prompt_tokens, completion_tokens, cost_usd, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            UPDATE llm_usage
+            SET model = ?, prompt_tokens = ?, completion_tokens = ?, cost_usd = ?,
+                status = 'final', reserved_until = NULL
+            WHERE id = ?
             """,
-            (
-                chat_id,
-                role,
-                served,
-                completion.prompt_tokens,
-                completion.completion_tokens,
-                cost,
-                iso_utc(datetime.now(UTC)),
-            ),
+            (served, prompt_tokens, completion_tokens, cost, reservation_id),
         )
+
+    async def _final_cost(
+        self,
+        served: str,
+        completion: Completion,
+        *,
+        system: str,
+        user: str,
+        max_tokens: int,
+    ) -> tuple[int, int, float]:
+        prompt_price, completion_price = await self._catalog.price_of(served)
+        if prompt_price == 0.0 and completion_price == 0.0:
+            # Never record an unknown call as free: that is a budget bypass.
+            rate = self._settings.llm.unknown_cost_price_per_m
+            prompt_price = completion_price = rate
+            logger.warning("no price metadata for %s; pricing at $%.2f/M", served, rate)
+
+        # Missing usage is not zero usage: estimate from the request so the
+        # ledger stays honest. ``max(1, ...)`` keeps a tiny prompt from vanishing.
+        prompt_tokens = completion.prompt_tokens
+        if prompt_tokens is None:
+            prompt_tokens = max(1, (len(system) + len(user)) // 4)
+        completion_tokens = completion.completion_tokens
+        if completion_tokens is None:
+            completion_tokens = max_tokens
+
+        cost = (
+            prompt_tokens * prompt_price / 1_000_000
+            + completion_tokens * completion_price / 1_000_000
+        )
+        return prompt_tokens, completion_tokens, cost
 
 
 def _usage_cost(usage: Any) -> float | None:
