@@ -84,15 +84,17 @@ def summarize_day(day: date, messages: Iterable[Message]) -> DayStats:
     )
 
 
-def summarize_range(start: date, end: date, messages: Iterable[Message]) -> RangeStats:
-    """Aggregate over an inclusive range of local dates."""
-    if end < start:
-        raise ValueError("end cannot be before start")
-
-    in_range = [message for message in visible(messages) if start <= message.local_date <= end]
+def summarize_messages(
+    messages: Iterable[Message],
+    *,
+    start: date,
+    end: date,
+) -> RangeStats:
+    """Aggregate an arbitrary set of messages, without filtering by date."""
+    items = visible(messages)
 
     per_day_counts: dict[date, int] = defaultdict(int)
-    for message in in_range:
+    for message in items:
         per_day_counts[message.local_date] += 1
 
     per_day = tuple(
@@ -103,9 +105,18 @@ def summarize_range(start: date, end: date, messages: Iterable[Message]) -> Rang
     return RangeStats(
         start=start,
         end=end,
-        total=len(in_range),
-        per_hour=hour_histogram(in_range),
-        per_user=rank_users(in_range),
+        total=len(items),
+        per_hour=hour_histogram(items),
+        per_user=rank_users(items),
         per_day=per_day,
-        media=sum(1 for message in in_range if message.kind.is_media),
+        media=sum(1 for message in items if message.kind.is_media),
     )
+
+
+def summarize_range(start: date, end: date, messages: Iterable[Message]) -> RangeStats:
+    """Aggregate over an inclusive range of local dates."""
+    if end < start:
+        raise ValueError("end cannot be before start")
+
+    in_range = [message for message in visible(messages) if start <= message.local_date <= end]
+    return summarize_messages(in_range, start=start, end=end)

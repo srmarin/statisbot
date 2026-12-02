@@ -1,0 +1,190 @@
+"""Report rendering. Pure functions: statistics in, HTML out."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from statisbot.domain.models import DayStats, RangeStats, UserCount
+from statisbot.domain.stats import rank_icon
+from statisbot.rendering.format import (
+    bar,
+    escape,
+    format_date,
+    format_date_range,
+    format_weekday,
+    plural,
+)
+
+
+def _hour_lines(stats: DayStats | RangeStats) -> list[str]:
+    peak = max(stats.per_hour, default=0)
+    lines = [
+        f"<code>{hour:02d}:00</code> {bar(count, peak)} {count}"
+        for hour, count in enumerate(stats.per_hour)
+        if count
+    ]
+    return lines or ["<i>Sin actividad.</i>"]
+
+
+def _ranking_lines(users: Sequence[UserCount]) -> list[str]:
+    if not users:
+        return ["<i>Nadie ha dicho nada.</i>"]
+    return [
+        f"{rank_icon(rank)} <b>{escape(user.username)}</b> — {user.count}"
+        for rank, user in enumerate(users, start=1)
+    ]
+
+
+def _messages(count: int) -> str:
+    return f"{count} {plural(count, 'mensaje')}"
+
+
+def day_report(stats: DayStats) -> str:
+    if stats.total == 0:
+        return (
+            f"💬 <b>Resumen del chat diario</b> 💬\n"
+            f"📊 <b>{format_date(stats.day)}</b>\n\n"
+            "Hoy no ha hablado ni el apuntador. 🤐\n\n"
+            "¡Que el ritmo no pare!"
+        )
+
+    lines = [
+        "💬 <b>Resumen del chat diario</b> 💬",
+        f"📊 <b>{format_date(stats.day)}</b>",
+        "",
+        f"<b>Total:</b> {_messages(stats.total)} 📱",
+        f"<b>Personas activas:</b> {stats.unique_users} 👥",
+    ]
+    if stats.media:
+        lines.append(f"<b>Multimedia:</b> {stats.media} 🖼️")
+    if stats.busiest_hour is not None:
+        lines.append(
+            f"<b>Hora punta:</b> {stats.busiest_hour:02d}:00 ({stats.busiest_hour_count}) 🕰️"
+        )
+
+    lines += ["", "<b>Por hora</b>", *_hour_lines(stats)]
+    lines += ["", "<b>Top del día</b>", *_ranking_lines(stats.per_user)]
+    lines += ["", "¡Que el ritmo no pare!"]
+    return "\n".join(lines)
+
+
+def week_report(stats: RangeStats) -> str:
+    if stats.total == 0:
+        return (
+            f"💬 <b>Resumen del chat semanal</b> 💬\n"
+            f"📅 <b>{format_date_range(stats.start, stats.end)}</b>\n\n"
+            "Semana de silencio absoluto. 🤐\n\n"
+            "¡Que el ritmo no pare!"
+        )
+
+    days = len(stats.per_day)
+    average = stats.total / days if days else 0.0
+    peak = max((count for _, count in stats.per_day), default=0)
+
+    day_lines = [
+        f"<code>{format_weekday(day):<9}</code> {bar(count, peak)} {count}"
+        for day, count in stats.per_day
+    ]
+
+    lines = [
+        "💬 <b>Resumen del chat semanal</b> 💬",
+        f"📅 <b>{format_date_range(stats.start, stats.end)}</b>",
+        "",
+        f"<b>Total:</b> {_messages(stats.total)} 📱",
+        f"<b>Media diaria:</b> {average:.1f}",
+        f"<b>Personas activas:</b> {stats.unique_users} 👥",
+    ]
+
+    busiest = stats.busiest_day
+    if busiest is not None and busiest[1] > 0:
+        lines.append(f"<b>Día más movido:</b> {format_weekday(busiest[0])} ({busiest[1]}) 🔥")
+    if stats.media:
+        lines.append(f"<b>Multimedia:</b> {stats.media} 🖼️")
+
+    lines += ["", "<b>Por día</b>", *day_lines]
+    lines += ["", "<b>Por hora</b>", *_hour_lines(stats)]
+    lines += ["", "<b>Top de la semana</b>", *_ranking_lines(stats.per_user)]
+    lines += ["", "¡Que el ritmo no pare!"]
+    return "\n".join(lines)
+
+
+def top_report(users: Sequence[UserCount], *, title: str) -> str:
+    if not users:
+        return f"🏆 <b>{escape(title)}</b>\n\nTodavía no hay nada que rankear."
+
+    lines = [f"🏆 <b>{escape(title)}</b>", ""]
+    for rank, user in enumerate(users, start=1):
+        name = (
+            f"@{escape(user.username)}" if user.username.startswith("@") else escape(user.username)
+        )
+        lines.append(f"{rank_icon(rank)} {name} — {user.count}")
+
+    total = sum(user.count for user in users)
+    if total:
+        leader = users[0]
+        share = leader.count / total * 100
+        lines += ["", f"<b>{escape(leader.username)}</b> firma el {share:.0f}% del chat."]
+    return "\n".join(lines)
+
+
+def window_report(stats: RangeStats, *, label: str, summary: str | None = None) -> str:
+    header = f"💬 <b>Resumen de {escape(label)}</b>"
+    if stats.total == 0:
+        return f"{header}\n\nNo hay mensajes en ese tramo. 🤐"
+
+    lines = [
+        header,
+        "",
+        f"<b>Mensajes:</b> {stats.total} 📱",
+        f"<b>Personas:</b> {stats.unique_users} 👥",
+    ]
+    if stats.media:
+        lines.append(f"<b>Multimedia:</b> {stats.media} 🖼️")
+
+    if summary:
+        lines += ["", f"<i>{escape(summary)}</i>"]
+
+    lines += ["", "<b>Por hora</b>", *_hour_lines(stats)]
+    lines += ["", "<b>Quién habló</b>", *_ranking_lines(stats.per_user)]
+    return "\n".join(lines)
+
+
+def privacy_text(retention_days: int) -> str:
+    if retention_days == 0:
+        retention = "Los mensajes se borran automáticamente al terminar el día."
+    else:
+        retention = (
+            f"Los mensajes se borran automáticamente a los {retention_days} días de antigüedad."
+        )
+    return (
+        "🔒 <b>Qué guardo y qué no</b>\n\n"
+        "Guardo tus mensajes del grupo para poder hacer las estadísticas: "
+        "quién habla, a qué hora y de qué, más el texto para los resúmenes.\n\n"
+        f"{retention}\n"
+        "No guardo tu número de teléfono ni tu foto de perfil.\n"
+        "Los resúmenes se generan con modelos que no retienen los datos "
+        "(Zero Data Retention).\n\n"
+        "Si quieres que borre todo lo tuyo y deje de guardar tus mensajes, "
+        "usa /forget."
+    )
+
+
+def forget_text(deleted: int) -> str:
+    return (
+        f"🧹 He borrado {_messages(deleted)} tuyos de este chat.\n\n"
+        "A partir de ahora no guardaré nada de lo que escribas aquí."
+    )
+
+
+def help_text() -> str:
+    return (
+        "🤖 <b>Esto es lo que sé hacer</b>\n\n"
+        "/stats — resumen de hoy\n"
+        "/semana — resumen de la semana\n"
+        "/resumen — resumen de un tramo del día\n"
+        "/grafica [@quien] — gráfica de mensajes por hora\n"
+        "/top [hoy|semana|todo] — ranking\n"
+        "/all — mencionar a todo el grupo\n"
+        "/privacidad — qué datos guardo\n"
+        "/forget — borrar mis datos\n"
+    )

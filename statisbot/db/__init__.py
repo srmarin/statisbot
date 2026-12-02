@@ -5,6 +5,7 @@ from statisbot.db.repositories import (
     IngestResult,
     JobRunRepository,
     MessageRepository,
+    UserRepository,
 )
 
 __all__ = [
@@ -12,4 +13,5 @@ __all__ = [
     "IngestResult",
     "JobRunRepository",
     "MessageRepository",
+    "UserRepository",
 ]

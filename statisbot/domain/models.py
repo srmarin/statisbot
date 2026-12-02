@@ -45,6 +45,7 @@ class Message:
     local_hour: int
     kind: MessageKind = MessageKind.TEXT
     text: str | None = None
+    handle: str | None = None
     reply_to: int | None = None
     revision: int = 0
     deleted_at: datetime | None = None

@@ -1,0 +1,121 @@
+"""Rendering: escaping, report shape, chunking."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+
+from statisbot.domain.stats import summarize_day, summarize_range
+from statisbot.rendering.format import bar, escape, plural, split_message
+from statisbot.rendering.reports import (
+    day_report,
+    help_text,
+    privacy_text,
+    top_report,
+    week_report,
+    window_report,
+)
+
+DAY = date(2026, 6, 1)
+
+
+def test_escape_handles_telegram_specials() -> None:
+    assert escape("<b>hola & adiós</b>") == "&lt;b&gt;hola &amp; adiós&lt;/b&gt;"
+
+
+def test_username_cannot_inject_html(make_message) -> None:
+    message = make_message(
+        username="<script>alert(1)</script>", ts_utc=datetime(2026, 6, 1, 10, tzinfo=UTC)
+    )
+    report = day_report(summarize_day(DAY, [message]))
+    assert "<script>" not in report
+    assert "&lt;script&gt;" in report
+
+
+def test_day_report_says_so_when_empty() -> None:
+    report = day_report(summarize_day(DAY, []))
+    assert "ni el apuntador" in report
+    assert "Total" not in report
+
+
+def test_day_report_lists_only_active_hours(make_message) -> None:
+    messages = [
+        make_message(message_id=1, ts_utc=datetime(2026, 6, 1, 7, 0, tzinfo=UTC)),
+        make_message(message_id=2, ts_utc=datetime(2026, 6, 1, 7, 30, tzinfo=UTC)),
+        make_message(message_id=3, ts_utc=datetime(2026, 6, 1, 20, 0, tzinfo=UTC)),
+    ]
+    report = day_report(summarize_day(DAY, messages))
+    assert report.count("<code>") == 2
+    assert "<code>09:00</code>" in report
+    assert "<code>22:00</code>" in report
+
+
+def test_week_report_shows_seven_days_including_sunday(make_message) -> None:
+    start, end = date(2026, 6, 1), date(2026, 6, 7)
+    messages = [
+        make_message(message_id=1, ts_utc=datetime(2026, 6, 1, 10, tzinfo=UTC)),
+        make_message(message_id=2, ts_utc=datetime(2026, 6, 7, 10, tzinfo=UTC)),
+    ]
+    report = week_report(summarize_range(start, end, messages))
+    assert "domingo" in report
+    assert "lunes" in report
+    assert report.count("<code>") >= 7
+
+
+def test_week_report_handles_a_silent_week() -> None:
+    report = week_report(summarize_range(DAY, DAY + timedelta(days=6), []))
+    assert "silencio absoluto" in report
+
+
+def test_top_report_without_data() -> None:
+    assert "nada que rankear" in top_report([], title="Top histórico")
+
+
+def test_bar_scales_and_never_returns_empty_for_non_zero() -> None:
+    assert bar(0, 10) == ""
+    assert bar(1, 1000) == "█"
+    assert bar(10, 10) == "█" * 12
+    assert 0 < len(bar(5, 10)) < 12
+
+
+def test_plural() -> None:
+    assert plural(1, "mensaje") == "mensaje"
+    assert plural(2, "mensaje") == "mensajes"
+    assert plural(0, "mensaje") == "mensajes"
+
+
+def test_split_message_respects_limit_and_keeps_content() -> None:
+    lines = [f"<b>línea {index}</b> " + "x" * 80 for index in range(120)]
+    text = "\n".join(lines)
+    chunks = split_message(text, limit=500)
+
+    assert len(chunks) > 1
+    assert all(len(chunk) <= 500 for chunk in chunks)
+    assert "\n".join(chunks) == text
+    for chunk in chunks:
+        assert chunk.count("<b>") == chunk.count("</b>")
+
+
+def test_split_handles_a_single_oversized_line() -> None:
+    chunks = split_message("y" * 1200, limit=500)
+    assert all(len(chunk) <= 500 for chunk in chunks)
+    assert "".join(chunks) == "y" * 1200
+
+
+def test_window_report_includes_summary_when_present(make_message) -> None:
+    messages = [make_message(message_id=1, ts_utc=datetime(2026, 6, 1, 10, tzinfo=UTC))]
+    stats = summarize_range(DAY, DAY, messages)
+    report = window_report(stats, label="hoy", summary="Hablasteis de <cosas>")
+    assert "Resumen de hoy" in report
+    assert "&lt;cosas&gt;" in report
+
+
+def test_privacy_text_mentions_retention_and_forget() -> None:
+    text = privacy_text(365)
+    assert "365 días" in text
+    assert "/forget" in text
+
+
+def test_help_lists_the_commands() -> None:
+    text = help_text()
+    for command in ("/stats", "/semana", "/resumen", "/top", "/privacidad", "/forget"):
+        assert command in text
