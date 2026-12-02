@@ -13,13 +13,23 @@ from statisbot.domain.models import Message
 
 
 class Summarizer(Protocol):
-    async def summarize(self, messages: Sequence[Message]) -> str | None:
+    async def summarize(
+        self,
+        messages: Sequence[Message],
+        *,
+        chat_id: int | None = None,
+    ) -> str | None:
         """Return a short summary, or None when summarisation is unavailable."""
         ...
 
 
 class NullSummarizer:
-    """Used until the LLM gateway is wired: callers degrade to plain statistics."""
+    """Used when no API key is configured: callers degrade to plain statistics."""
 
-    async def summarize(self, messages: Sequence[Message]) -> str | None:
+    async def summarize(
+        self,
+        messages: Sequence[Message],
+        *,
+        chat_id: int | None = None,
+    ) -> str | None:
         return None

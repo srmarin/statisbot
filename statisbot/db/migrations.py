@@ -7,8 +7,10 @@ from pathlib import Path
 import aiosqlite
 
 _SCHEMA_V1 = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
+_SCHEMA_V2 = Path(__file__).with_name("schema_v2.sql").read_text(encoding="utf-8")
+_SCHEMA_V3 = Path(__file__).with_name("schema_v3.sql").read_text(encoding="utf-8")
 
-MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1,)
+MIGRATIONS: tuple[str, ...] = (_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3)
 
 LATEST_VERSION = len(MIGRATIONS)
 

@@ -142,10 +142,15 @@ class MessageRepository:
         new_text: str,
         edited_at: datetime,
     ) -> bool:
-        """Update a message and keep the previous text in the audit table."""
+        """Update a message and keep the previous text in the audit table.
+
+        The audit row carries the owner and the local date, so both /forget and
+        retention can find it later without joining to a row that may already
+        be gone.
+        """
         async with self._db.transaction() as connection:
             cursor = await connection.execute(
-                "SELECT text FROM messages WHERE chat_id = ? AND message_id = ?",
+                "SELECT text, user_id, local_date FROM messages WHERE chat_id = ? AND message_id = ?",
                 (chat_id, message_id),
             )
             row = await cursor.fetchone()
@@ -157,12 +162,15 @@ class MessageRepository:
 
             await connection.execute(
                 """
-                INSERT INTO message_edits (chat_id, message_id, old_text, new_text, edited_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO message_edits (
+                    chat_id, message_id, user_id, local_date, old_text, new_text, edited_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     chat_id,
                     message_id,
+                    row["user_id"],
+                    row["local_date"],
                     old_text,
                     new_text,
                     iso_utc(edited_at),
@@ -178,26 +186,50 @@ class MessageRepository:
             )
             return True
 
-    async def mark_deleted(self, chat_id: int, message_id: int, deleted_at: datetime) -> bool:
-        rowcount = await self._db.execute(
-            """
-            UPDATE messages SET deleted_at = ?
-            WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL
-            """,
-            (
-                iso_utc(deleted_at),
-                chat_id,
-                message_id,
-            ),
-        )
-        return rowcount > 0
-
     async def delete_user(self, chat_id: int, user_id: int) -> int:
-        """Hard delete, for /forget. Returns the number of removed messages."""
-        return await self._db.execute(
-            "DELETE FROM messages WHERE chat_id = ? AND user_id = ?",
-            (chat_id, user_id),
-        )
+        """Hard delete everything belonging to a user, for /forget.
+
+        Deletes audit rows first, including rows written before ``user_id``
+        existed, which are matched through their message. Returns the number of
+        messages removed.
+        """
+        async with self._db.transaction() as connection:
+            await connection.execute(
+                """
+                DELETE FROM message_edits
+                WHERE chat_id = ?
+                  AND (
+                    user_id = ?
+                    OR message_id IN (
+                        SELECT message_id FROM messages
+                        WHERE chat_id = ? AND user_id = ?
+                    )
+                  )
+                """,
+                (chat_id, user_id, chat_id, user_id),
+            )
+            cursor = await connection.execute(
+                "DELETE FROM messages WHERE chat_id = ? AND user_id = ?",
+                (chat_id, user_id),
+            )
+            return cursor.rowcount
+
+    async def purge_before(self, cutoff: date) -> tuple[int, int]:
+        """Retention: delete messages and edit history older than ``cutoff``.
+
+        Rows with no local date are orphans from before the audit table gained
+        one, so they are removed as well.
+        """
+        async with self._db.transaction() as connection:
+            messages = await connection.execute(
+                "DELETE FROM messages WHERE local_date < ?",
+                (cutoff.isoformat(),),
+            )
+            edits = await connection.execute(
+                "DELETE FROM message_edits WHERE local_date IS NULL OR local_date < ?",
+                (cutoff.isoformat(),),
+            )
+            return messages.rowcount, edits.rowcount
 
     async def counts_by_user(
         self,
@@ -217,10 +249,21 @@ class MessageRepository:
 
         rows = await self._db.fetchall(
             f"""
-            SELECT user_id, username, COUNT(*) AS count, MAX(ts_utc) AS last_seen
-            FROM messages
-            WHERE {" AND ".join(clauses)}
-            GROUP BY user_id
+            WITH ranked AS (
+                SELECT
+                    user_id,
+                    username,
+                    COUNT(*) OVER (PARTITION BY user_id) AS count,
+                    MAX(ts_utc) OVER (PARTITION BY user_id) AS last_seen,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY user_id ORDER BY ts_utc DESC
+                    ) AS position
+                FROM messages
+                WHERE {" AND ".join(clauses)}
+            )
+            SELECT user_id, username, count, last_seen
+            FROM ranked
+            WHERE position = 1
             ORDER BY count DESC, username COLLATE NOCASE ASC
             """,
             params,
@@ -293,23 +336,25 @@ class UserRepository:
         )
 
     async def resolve(self, chat_id: int, needle: str) -> tuple[int, str] | None:
-        """Find a member by handle or display name, case-insensitively."""
-        target = needle.strip().lstrip("@").lower()
+        """Find a member by handle or display name, case-insensitively.
+
+        Comparison happens in Python: SQLite's ``lower()`` only folds ASCII, so
+        "JOSÉ" would never match "josé".
+        """
+        target = needle.strip().lstrip("@").casefold()
         if not target:
             return None
-        row = await self._db.fetchone(
-            """
-            SELECT user_id, username FROM users
-            WHERE chat_id = ?
-              AND (lower(handle) = lower(?) OR lower(username) = lower(?))
-            ORDER BY last_seen DESC
-            LIMIT 1
-            """,
-            (chat_id, target, target),
+
+        rows = await self._db.fetchall(
+            "SELECT user_id, username, handle FROM users WHERE chat_id = ? ORDER BY last_seen DESC",
+            (chat_id,),
         )
-        if row is None:
-            return None
-        return int(row["user_id"]), str(row["username"])
+        for row in rows:
+            handle = (row["handle"] or "").casefold()
+            name = str(row["username"]).casefold()
+            if target in {handle, name}:
+                return int(row["user_id"]), str(row["username"])
+        return None
 
     async def handles(self, chat_id: int) -> tuple[str, ...]:
         rows = await self._db.fetchall(
@@ -342,6 +387,16 @@ class JobRunRepository:
             ),
         )
         return rowcount > 0
+
+    async def release(self, job_name: str, run_date: date) -> None:
+        """Undo a claim when the report could not be delivered.
+
+        Better a retry than a period silently marked as reported.
+        """
+        await self._db.execute(
+            "DELETE FROM job_runs WHERE job_name = ? AND run_date = ?",
+            (job_name, run_date.isoformat()),
+        )
 
     async def last_run(self, job_name: str) -> date | None:
         value = await self._db.scalar(

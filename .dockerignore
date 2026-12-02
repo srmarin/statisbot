@@ -1,13 +1,21 @@
-# Build artefacts and runtime state
-.venv/
-__pycache__/
+# Build artefacts, secrets and runtime state. README stays: the package build
+# needs it.
+.env
+config.toml
+
+.git
+.github
+.venv
+__pycache__
 *.py[cod]
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
+.pytest_cache
+.ruff_cache
+.mypy_cache
+
 data/
 backups/
+voices/
+tests/
 *.db
 *.db-wal
 *.db-shm
-voices/

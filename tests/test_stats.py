@@ -144,6 +144,24 @@ def test_range_aggregate_zero_fills_quiet_days(make_message) -> None:
     assert [count for _, count in stats.per_day] == [1, 0, 0]
 
 
+def test_other_is_not_media_and_not_storable() -> None:
+    assert MessageKind.OTHER.is_media is False
+    assert MessageKind.OTHER.storable is False
+    assert MessageKind.STICKER.is_media is True
+    assert MessageKind.STICKER.storable is True
+    assert MessageKind.TEXT.is_media is False
+    assert MessageKind.TEXT.storable is True
+
+
+def test_media_does_not_count_service_messages(make_message) -> None:
+    joined = make_message(message_id=1, kind=MessageKind.OTHER, text=None)
+    sticker = make_message(message_id=2, kind=MessageKind.STICKER, text=None)
+    stats = summarize_day(DAY, [joined, sticker])
+    # The service message is excluded even if a legacy row reaches the domain.
+    assert stats.total == 1
+    assert stats.media == 1
+
+
 def test_range_rejects_inverted_bounds(make_message) -> None:
     with pytest.raises(ValueError, match="end cannot be before start"):
         summarize_range(DAY, DAY - timedelta(days=1), [])

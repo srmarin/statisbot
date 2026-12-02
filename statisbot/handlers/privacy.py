@@ -8,67 +8,59 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from statisbot.handlers.common import app_of, is_served, reply_html
-from statisbot.rendering.reports import forget_text, privacy_text
+from statisbot.handlers.base import BaseHandler
+from statisbot.rendering.reports import confirm_forget_text, forget_text, privacy_text
 from statisbot.services.ingest import display_name, handle_of
 
 logger = logging.getLogger(__name__)
 
-_CONFIRM_TEXT = (
-    "¿Borro todos tus mensajes de este chat y dejo de guardar los nuevos?\n\n"
-    "Esto no se puede deshacer."
-)
 
+class PrivacyHandlers(BaseHandler):
+    async def privacy(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if self.chat_id(update) is None:
+            return
+        await self.reply(update, privacy_text(self.app.settings.app.retention_days))
 
-async def privacy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    app = app_of(context)
-    if not is_served(app, update):
-        return
-    await reply_html(update, privacy_text(app.settings.app.retention_days))
+    async def forget(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if self.chat_id(update) is None:
+            return
+        message = update.effective_message
+        if message is None:
+            return
 
-
-async def forget_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    app = app_of(context)
-    if not is_served(app, update):
-        return
-    message = update.effective_message
-    if message is None:
-        return
-
-    keyboard = InlineKeyboardMarkup(
-        [
+        keyboard = InlineKeyboardMarkup(
             [
-                InlineKeyboardButton("Sí, bórralo", callback_data="forget:yes"),
-                InlineKeyboardButton("No, déjalo", callback_data="forget:no"),
+                [
+                    InlineKeyboardButton("Sí, bórralo", callback_data="forget:yes"),
+                    InlineKeyboardButton("No, déjalo", callback_data="forget:no"),
+                ]
             ]
-        ]
-    )
-    await message.reply_text(_CONFIRM_TEXT, reply_markup=keyboard)
+        )
+        await message.reply_text(confirm_forget_text(), reply_markup=keyboard)
 
+    async def forget_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        if query is None:
+            return
+        await query.answer()
 
-async def forget_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
-    if query is None:
-        return
-    await query.answer()
+        chat_id = self.chat_id(update)
+        user = update.effective_user
+        if chat_id is None or user is None:
+            return
 
-    app = app_of(context)
-    chat = update.effective_chat
-    user = update.effective_user
-    if chat is None or user is None or not app.allows_chat(chat.id):
-        return
+        if (query.data or "") != "forget:yes":
+            await query.edit_message_text("Nada borrado. Aquí sigo. 👋")
+            return
 
-    if (query.data or "") != "forget:yes":
-        await query.edit_message_text("Nada borrado. Aquí sigo. 👋")
-        return
-
-    deleted = await app.messages.delete_user(chat.id, user.id)
-    await app.users.set_opted_out(
-        chat.id,
-        user.id,
-        display_name(user),
-        handle_of(user),
-        opted_out=True,
-    )
-    logger.info("forget: chat=%s user=%s messages=%s", chat.id, user.id, deleted)
-    await query.edit_message_text(forget_text(deleted), parse_mode=ParseMode.HTML)
+        deleted = await self.app.messages.delete_user(chat_id, user.id)
+        await self.app.users.set_opted_out(
+            chat_id,
+            user.id,
+            display_name(user),
+            handle_of(user),
+            opted_out=True,
+        )
+        # Ids and a count: never the content.
+        logger.info("forget: chat=%s user=%s messages=%s", chat_id, user.id, deleted)
+        await query.edit_message_text(forget_text(deleted), parse_mode=ParseMode.HTML)

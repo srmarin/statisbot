@@ -6,6 +6,7 @@ import logging
 import sys
 
 from pydantic import ValidationError
+from telegram.error import TelegramError
 
 from statisbot.bot import run
 from statisbot.config import load_settings
@@ -28,7 +29,8 @@ def main() -> int:
 
     try:
         run(settings)
-    except RuntimeError as exc:
+    except (RuntimeError, TelegramError) as exc:
+        # A bad token or a missing setting must read as one line, not a traceback.
         logger.error("%s", exc)
         return EXIT_CONFIG
     return 0

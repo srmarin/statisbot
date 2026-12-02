@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -56,9 +57,12 @@ tz = "Atlantic/Canary"
     assert settings.telegram.bot_token.get_secret_value() == "secret-token"
 
 
-def test_public_dict_redacts_the_token() -> None:
-    settings = Settings(telegram={"bot_token": "123:abc"})
-    assert settings.as_public_dict()["telegram"]["bot_token"] == "***"
+def test_public_dict_is_json_safe_and_redacted() -> None:
+    settings = Settings(telegram={"bot_token": "123:abc"}, llm={"api_key": "sk-x"})
+    data = settings.as_public_dict()
+    assert data["telegram"]["bot_token"] == "***"
+    assert data["llm"]["api_key"] == "***"
+    json.dumps(data)  # must not raise
 
 
 def test_unknown_timezone_fails_at_startup() -> None:
@@ -74,6 +78,35 @@ def test_negative_retention_is_rejected() -> None:
 def test_negative_budget_is_rejected() -> None:
     with pytest.raises(ValidationError, match="monthly_budget_usd"):
         Settings(llm={"monthly_budget_usd": -0.5})
+
+
+def test_unknown_llm_role_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="unknown LLM roles"):
+        Settings(llm={"roles": {"fats": {"min_context": 1000}}})
+
+
+def test_partial_roles_are_completed_with_defaults() -> None:
+    settings = Settings(llm={"roles": {"fast": {"min_context": 5000}}})
+    assert settings.llm.roles["fast"].min_context == 5000
+    assert settings.llm.roles["smart"].min_context == 128_000
+    assert settings.llm.roles["audio"].min_context == 32_000
+
+
+@pytest.mark.parametrize(
+    "llm",
+    [
+        {"chunk_size": 0},
+        {"chunk_size": -1},
+        {"max_messages_per_summary": 0},
+        {"min_uptime": 101},
+        {"min_uptime": -1},
+        {"timeout_seconds": 0},
+        {"unknown_cost_price_per_m": -0.01},
+    ],
+)
+def test_invalid_numeric_settings_are_rejected(llm: dict) -> None:
+    with pytest.raises(ValidationError):
+        Settings(llm=llm)
 
 
 def test_settings_are_frozen() -> None:

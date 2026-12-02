@@ -161,10 +161,11 @@ def privacy_text(retention_days: int) -> str:
         "Guardo tus mensajes del grupo para poder hacer las estadísticas: "
         "quién habla, a qué hora y de qué, más el texto para los resúmenes.\n\n"
         f"{retention}\n"
-        "No guardo tu número de teléfono ni tu foto de perfil.\n"
-        "Los resúmenes se generan con modelos que no retienen los datos "
-        "(Zero Data Retention).\n\n"
-        "Si quieres que borre todo lo tuyo y deje de guardar tus mensajes, "
+        "No guardo tu número de teléfono ni tu foto de perfil.\n\n"
+        "Los resúmenes con IA se generan con OpenRouter, que recibe el texto de "
+        "los mensajes de ese tramo. Uso solo modelos con retención cero (Zero "
+        "Data Retention): no se almacenan ni se entrenan con ellos.\n\n"
+        "Si quieres que borre todo lo tuyo, incluido el historial de ediciones, "
         "usa /forget."
     )
 
@@ -187,4 +188,27 @@ def help_text() -> str:
         "/all — mencionar a todo el grupo\n"
         "/privacidad — qué datos guardo\n"
         "/forget — borrar mis datos\n"
+    )
+
+
+def unknown_date_text() -> str:
+    return "No entiendo esa fecha. Prueba con <code>02/12</code> o <code>2026-12-02</code>."
+
+
+def unknown_user_text() -> str:
+    return "No sé quién es ese. Prueba con su @usuario."
+
+
+def nobody_known_text() -> str:
+    return "Todavía no conozco a nadie en este chat."
+
+
+def no_messages_for_text(who: str) -> str:
+    return f"Hoy no hay mensajes de {escape(who)}. 📉"
+
+
+def confirm_forget_text() -> str:
+    return (
+        "¿Borro todos tus mensajes de este chat y dejo de guardar los nuevos?\n\n"
+        "Esto no se puede deshacer."
     )

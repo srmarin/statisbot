@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime
 import aiosqlite
 
 from statisbot.db.migrations import LATEST_VERSION
-from statisbot.db.repositories import JobRunRepository
+from statisbot.db.repositories import JobRunRepository, UserRepository
 from statisbot.domain.models import MessageKind
 from statisbot.domain.time import ChatClock
 
@@ -98,9 +98,12 @@ async def test_apply_edit_returns_false_for_unknown_message(repo) -> None:
     assert await repo.apply_edit(-100, 999, "x", datetime(2026, 6, 1, tzinfo=UTC)) is False
 
 
-async def test_deleted_messages_disappear_from_queries(repo, make_message) -> None:
+async def test_deleted_messages_disappear_from_queries(repo, db, make_message) -> None:
     await repo.insert_many([make_message(message_id=1), make_message(message_id=2)])
-    assert await repo.mark_deleted(-100, 1, datetime(2026, 6, 1, 13, tzinfo=UTC)) is True
+    await db.execute(
+        "UPDATE messages SET deleted_at = ? WHERE chat_id = ? AND message_id = ?",
+        ("2026-06-01T13:00:00.000Z", -100, 1),
+    )
 
     remaining = await repo.for_day(-100, date(2026, 6, 1))
     assert [message.message_id for message in remaining] == [2]
@@ -118,6 +121,90 @@ async def test_delete_user_removes_every_message(repo, make_message) -> None:
     removed = await repo.delete_user(-100, 1)
     assert removed == 2
     assert await repo.count(-100) == 1
+
+
+async def test_forget_removes_edit_history(repo, db, make_message) -> None:
+    """Regression: /forget used to leave the edited text behind."""
+    await repo.insert_many([make_message(message_id=1, text="secreto")])
+    await repo.apply_edit(-100, 1, "secreto editado", datetime(2026, 6, 1, 11, tzinfo=UTC))
+    assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 1
+
+    await repo.delete_user(-100, 1)
+
+    assert await db.scalar("SELECT COUNT(*) FROM messages") == 0
+    assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 0
+
+
+async def test_forget_removes_legacy_edit_rows_without_owner(repo, db, make_message) -> None:
+    """Rows written before the owner column existed are matched by message."""
+    await repo.insert_many([make_message(message_id=1, user_id=1)])
+    await db.execute(
+        """
+        INSERT INTO message_edits (chat_id, message_id, old_text, new_text, edited_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (-100, 1, "viejo", "nuevo", "2026-06-01T10:00:00.000Z"),
+    )
+    await repo.delete_user(-100, 1)
+    assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 0
+
+
+async def test_edit_rows_carry_owner_and_date(repo, db, make_message) -> None:
+    await repo.insert_many([make_message(message_id=1, user_id=7, text="hola")])
+    await repo.apply_edit(-100, 1, "adios", datetime(2026, 6, 1, 11, tzinfo=UTC))
+
+    row = await db.fetchone("SELECT user_id, local_date FROM message_edits")
+    assert row is not None
+    assert row["user_id"] == 7
+    assert row["local_date"] == "2026-06-01"
+
+
+async def test_purge_before_removes_messages_and_edits(repo, db, make_message) -> None:
+    old = datetime(2026, 5, 1, 10, tzinfo=UTC)
+    recent = datetime(2026, 6, 1, 10, tzinfo=UTC)
+    await repo.insert_many(
+        [
+            make_message(message_id=1, ts_utc=old),
+            make_message(message_id=2, ts_utc=recent),
+        ]
+    )
+    await repo.apply_edit(-100, 1, "editado", old)
+
+    messages, edits = await repo.purge_before(date(2026, 6, 1))
+
+    assert (messages, edits) == (1, 1)
+    assert await repo.count(-100) == 1
+    assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 0
+
+
+async def test_leaderboard_uses_the_latest_username(repo, make_message) -> None:
+    await repo.insert_many(
+        [
+            make_message(
+                message_id=1,
+                user_id=3,
+                username="NombreViejo",
+                ts_utc=datetime(2026, 6, 1, 10, tzinfo=UTC),
+            ),
+            make_message(
+                message_id=2,
+                user_id=3,
+                username="NombreNuevo",
+                ts_utc=datetime(2026, 6, 1, 12, tzinfo=UTC),
+            ),
+        ]
+    )
+    rows = await repo.counts_by_user(-100, date(2026, 6, 1), date(2026, 6, 1))
+    assert [(row.username, row.count) for row in rows] == [("NombreNuevo", 2)]
+
+
+async def test_resolve_is_case_insensitive_for_accents(db) -> None:
+    users = UserRepository(db)
+    await users.touch(-100, 1, "JOSÉ", "JOSÉ", datetime(2026, 6, 1, tzinfo=UTC))
+
+    assert await users.resolve(-100, "@josé") == (1, "JOSÉ")
+    assert await users.resolve(-100, "josÉ") == (1, "JOSÉ")
+    assert await users.resolve(-100, "nadie") is None
 
 
 async def test_latest_message_id(repo, make_message) -> None:
@@ -142,6 +229,19 @@ async def test_job_runs_are_idempotent_per_day(db) -> None:
     assert await jobs.try_acquire("daily_report", day, now) is False
     assert await jobs.try_acquire("daily_report", date(2026, 6, 2), now) is True
     assert await jobs.last_run("daily_report") == date(2026, 6, 2)
+
+
+async def test_releasing_a_claim_allows_a_retry(db) -> None:
+    jobs = JobRunRepository(db)
+    now = datetime(2026, 6, 1, 23, 59, tzinfo=UTC)
+    day = date(2026, 6, 1)
+
+    assert await jobs.try_acquire("daily_report", day, now) is True
+    await jobs.release("daily_report", day)
+    assert await jobs.last_run("daily_report") is None
+    # The retry is accepted, which is the point: a failed send must not be
+    # recorded as a delivered report.
+    assert await jobs.try_acquire("daily_report", day, now) is True
 
 
 async def test_backup_creates_a_readable_copy(db, repo, make_message, tmp_path) -> None:

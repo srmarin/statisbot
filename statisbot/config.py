@@ -28,6 +28,9 @@ class RoleConfig(BaseModel):
     max_price_in_per_m: float | None = None
 
 
+KNOWN_ROLES = frozenset({"fast", "smart", "audio"})
+
+
 def _default_roles() -> dict[str, RoleConfig]:
     return {
         "fast": RoleConfig(min_context=16_000, max_price_in_per_m=0.10),
@@ -39,6 +42,10 @@ def _default_roles() -> dict[str, RoleConfig]:
 class LLMConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    api_key: SecretStr = SecretStr("")
+    # Explicit model override. Accepts an OpenRouter preset ("@preset/cheapest")
+    # or a plain model ID. Empty means "discover from the ZDR catalog".
+    model: str = ""
     policy: Literal["zdr_strict", "zdr_dynamic", "non_zdr_fallback"] = "zdr_strict"
     monthly_budget_usd: float = 1.0
     allow_non_zdr_fallback: bool = False
@@ -46,14 +53,58 @@ class LLMConfig(BaseModel):
     app_url: str = "https://github.com/srmarin/statisbot"
     app_title: str = "statisbot"
     timeout_seconds: float = 30.0
+    max_messages_per_summary: int = 600
+    chunk_size: int = 40
+    min_uptime: float = 90.0
+    # Used only when the provider omits cost metadata and the model is absent
+    # from the catalog. Failing open would let spend run unbounded, so an
+    # unknown call is priced at this ceiling instead.
+    unknown_cost_price_per_m: float = 1.0
     roles: dict[str, RoleConfig] = Field(default_factory=_default_roles)
 
-    @field_validator("monthly_budget_usd")
+    @field_validator("monthly_budget_usd", "unknown_cost_price_per_m")
     @classmethod
     def _non_negative_budget(cls, value: float) -> float:
         if value < 0:
-            raise ValueError("monthly_budget_usd cannot be negative")
+            raise ValueError("must not be negative")
         return value
+
+    @field_validator("chunk_size", "max_messages_per_summary")
+    @classmethod
+    def _positive_count(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("must be at least 1")
+        return value
+
+    @field_validator("min_uptime")
+    @classmethod
+    def _percentage(cls, value: float) -> float:
+        if not 0 <= value <= 100:
+            raise ValueError("min_uptime must be between 0 and 100")
+        return value
+
+    @field_validator("timeout_seconds")
+    @classmethod
+    def _positive_timeout(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        return value
+
+    @field_validator("roles")
+    @classmethod
+    def _known_roles_only(cls, value: dict[str, RoleConfig]) -> dict[str, RoleConfig]:
+        # A typo in a role name would otherwise silently disable the role and
+        # fall back to "fast".
+        unknown = set(value) - KNOWN_ROLES
+        if unknown:
+            raise ValueError(
+                f"unknown LLM roles: {sorted(unknown)}; expected {sorted(KNOWN_ROLES)}"
+            )
+        return {**_default_roles(), **value}
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.api_key.get_secret_value())
 
 
 class AppConfig(BaseModel):
@@ -125,10 +176,10 @@ class Settings(BaseSettings):
         )
 
     def as_public_dict(self) -> dict[str, Any]:
-        """Settings safe to log: secrets redacted."""
-        data = self.model_dump()
-        token = data["telegram"]["bot_token"]
-        data["telegram"]["bot_token"] = "***" if token else ""
+        """Settings safe to log: secrets redacted, JSON-serialisable."""
+        data = self.model_dump(mode="json")
+        data["telegram"]["bot_token"] = "***" if data["telegram"]["bot_token"] else ""
+        data["llm"]["api_key"] = "***" if data["llm"]["api_key"] else ""
         return data
 
 

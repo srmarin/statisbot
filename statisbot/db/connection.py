@@ -27,6 +27,8 @@ from statisbot.db.migrations import migrate
 Param = Any
 Params = Sequence[Param] | dict[str, Param]
 
+READER_TIMEOUT = 5.0
+
 
 class Database:
     def __init__(self, path: Path | str, *, readers: int = 3) -> None:
@@ -93,7 +95,12 @@ class Database:
         pool = self._readers
         if pool is None:
             raise RuntimeError("database is not connected")
-        connection = await pool.get()
+        try:
+            connection = await asyncio.wait_for(pool.get(), timeout=READER_TIMEOUT)
+        except TimeoutError as exc:
+            # A leaked reader context would otherwise hang the whole bot with no
+            # explanation.
+            raise RuntimeError("no database reader available: a connection leaked") from exc
         try:
             yield connection
         finally:

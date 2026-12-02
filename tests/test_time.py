@@ -74,16 +74,6 @@ def test_week_start_is_idempotent_on_a_monday() -> None:
     assert MADRID.week_start(monday + timedelta(days=6)) == monday
 
 
-def test_range_dates_is_inclusive() -> None:
-    days = MADRID.range_dates(date(2026, 6, 1), date(2026, 6, 3))
-    assert days == (date(2026, 6, 1), date(2026, 6, 2), date(2026, 6, 3))
-
-
-def test_range_dates_rejects_inverted_range() -> None:
-    with pytest.raises(ValueError, match="end cannot be before start"):
-        MADRID.range_dates(date(2026, 6, 3), date(2026, 6, 1))
-
-
 def test_iso_utc_converts_to_utc_not_host_local_time() -> None:
     madrid_instant = datetime(2026, 1, 15, 13, 0, tzinfo=MADRID.tz)
     assert iso_utc(madrid_instant) == "2026-01-15T12:00:00.000Z"

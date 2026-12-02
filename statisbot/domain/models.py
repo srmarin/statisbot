@@ -23,7 +23,29 @@ class MessageKind(StrEnum):
 
     @property
     def is_media(self) -> bool:
-        return self is not MessageKind.TEXT
+        """True only for kinds that are actually media.
+
+        ``OTHER`` is deliberately excluded: service messages (joins, pins,
+        titles) must not inflate the multimedia count.
+        """
+        return self in _MEDIA_KINDS
+
+    @property
+    def storable(self) -> bool:
+        """Whether this kind is worth storing at all."""
+        return self is not MessageKind.OTHER
+
+
+_MEDIA_KINDS = frozenset(
+    {
+        MessageKind.STICKER,
+        MessageKind.GIF,
+        MessageKind.PHOTO,
+        MessageKind.VIDEO,
+        MessageKind.VOICE,
+        MessageKind.DOCUMENT,
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)

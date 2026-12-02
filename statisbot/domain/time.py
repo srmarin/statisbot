@@ -82,8 +82,3 @@ class ChatClock:
         """The seven local dates of the week, Monday first, Sunday included."""
         start = self.week_start(day)
         return tuple(start + timedelta(days=offset) for offset in range(7))
-
-    def range_dates(self, start: date, end: date) -> tuple[date, ...]:
-        if end < start:
-            raise ValueError("end cannot be before start")
-        return tuple(start + timedelta(days=offset) for offset in range((end - start).days + 1))

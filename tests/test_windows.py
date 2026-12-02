@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -58,3 +58,20 @@ def test_all_advertised_windows_build() -> None:
         window = build_window(key, MADRID, now)
         assert window.start < window.end
         assert window.label
+        assert window.local_start <= window.local_end
+
+
+def test_window_carries_local_dates() -> None:
+    # 23:30 UTC on 1 June is 01:30 on 2 June in Madrid.
+    now = datetime(2026, 6, 1, 23, 30, tzinfo=UTC)
+    window = build_window("1h", MADRID, now)
+    assert window.local_start == date(2026, 6, 2)
+    assert window.local_end == date(2026, 6, 2)
+
+
+def test_today_window_local_end_is_same_day() -> None:
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    window = build_window("today", MADRID, now)
+    assert window.local_start == date(2026, 6, 1)
+    # The end bound is exclusive midnight; stepping back keeps it on the 1st.
+    assert window.local_end == date(2026, 6, 1)

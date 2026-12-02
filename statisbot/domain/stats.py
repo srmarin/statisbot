@@ -30,7 +30,12 @@ def rank_icon(rank: int) -> str:
 
 
 def visible(messages: Iterable[Message]) -> list[Message]:
-    return [message for message in messages if message.visible]
+    """Messages that count as conversation.
+
+    Hidden rows and service messages are excluded here as well as at ingest, so
+    a legacy row of kind ``OTHER`` cannot skew a report.
+    """
+    return [message for message in messages if message.visible and message.kind.storable]
 
 
 def hour_histogram(messages: Iterable[Message]) -> tuple[int, ...]:
@@ -118,5 +123,5 @@ def summarize_range(start: date, end: date, messages: Iterable[Message]) -> Rang
     if end < start:
         raise ValueError("end cannot be before start")
 
-    in_range = [message for message in visible(messages) if start <= message.local_date <= end]
+    in_range = [message for message in messages if start <= message.local_date <= end]
     return summarize_messages(in_range, start=start, end=end)

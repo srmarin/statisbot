@@ -4,56 +4,9 @@ A Telegram bot that keeps the statistics of a small friend group: who talks
 most, when, what the day looked like, and an occasional LLM recap of the last
 few hours.
 
-> **Status: phase 2 of a rewrite.** The storage core, the statistics and the
-> Telegram bot are in place: ingest, `/stats`, `/semana`, `/resumen`, `/grafica`,
-> `/top`, `/all`, `/privacidad`, `/forget` and both scheduled reports. The
-> OpenRouter gateway (`/resumen` with an LLM digest, `/s2t`) is phase 3; until
-> then `/resumen` degrades to a plain statistics digest. The old `src/` tree is
-> kept untouched so the previous bot stays deployable, and is removed in phase 4
-> together with the rewritten Dockerfile.
+Python 3.13, SQLite, python-telegram-bot, OpenRouter.
 
-## Why the rewrite
-
-The previous version worked, but four bugs were baked into its structure rather
-than its details:
-
-| Bug | Cause |
-|---|---|
-| Every daily report covered the wrong hours | aware datetimes written as UTC, naive datetimes queried, `+2` patched at four call sites |
-| The `/summary` inline keyboard did nothing | `allowed_updates=Update.MESSAGE` excludes `callback_query` |
-| The weekly report covered Monday only | job scheduled on Monday, and Sunday was excluded from the query range |
-| Any username with `_` broke MarkdownV2 | manual escaping, two different parse modes |
-
-The fix is structural: local date and hour are derived **once, at ingest**, and
-every report filters on those columns. DST is handled by `zoneinfo`, not by
-arithmetic.
-
-## Layout
-
-```
-statisbot/
-  config.py            pydantic-settings; TOML file, env overrides
-  domain/              models, time, pure statistics (no IO at all)
-  db/                  connection, migrations, repositories
-tests/                 timezone, statistics, storage and config tests
-src/                   legacy bot, removed in phase 2
-```
-
-The rule that keeps this testable: `domain/` imports neither Telegram nor
-SQLite nor `httpx`. Statistics are functions over a list of `Message` objects.
-
-## Development
-
-Requires [uv](https://docs.astral.sh/uv/). Python 3.13 is installed
-automatically.
-
-```bash
-make install     # uv sync --frozen
-make check       # ruff + mypy + pytest
-make test        # pytest only
-```
-
-## Commands
+## What it does
 
 | Command | What it does |
 |---|---|
@@ -64,10 +17,66 @@ make test        # pytest only
 | `/top [hoy\|semana\|todo]` | leaderboard |
 | `/all` | mention everyone the bot has seen |
 | `/privacidad` | what is stored and for how long |
-| `/forget` | hard-delete my messages and stop storing them |
+| `/forget` | delete my messages and edit history, and stop storing mine |
+| `/estado` | admin: timezone, retention, catalog and LLM spend |
 
-Scheduled reports run at 23:59 local time, daily and on Sundays. Both are
-idempotent per chat and period, so a restart cannot double-post them.
+Scheduled work, all in the configured timezone:
+
+| Time | Job |
+|---|---|
+| 23:59 daily | daily report |
+| 23:59 Sunday | weekly report |
+| 04:10 | refresh the OpenRouter model catalog |
+| 04:20 | delete data older than `retention_days` |
+| 04:30 | database backup, keeping the last 14 |
+
+## Why the rewrite
+
+The previous version worked, but four bugs were baked into its structure:
+
+| Bug | Cause |
+|---|---|
+| Every daily report covered the wrong hours | aware datetimes written as UTC, naive datetimes queried, `+2` patched at four call sites |
+| The `/summary` keyboard did nothing | `allowed_updates=Update.MESSAGE` excludes `callback_query` |
+| The weekly report covered six days | the query range ended at Sunday midnight |
+| Any username with `_` broke a report | manual MarkdownV2 escaping |
+
+The fix is structural. `local_date` and `local_hour` are derived **once, at
+ingest**, and every report filters on those columns. DST is handled by
+`zoneinfo`, not arithmetic, and both transitions are covered by tests.
+
+## Layout
+
+```
+statisbot/
+  config.py            pydantic-settings; TOML file, env overrides
+  context.py           composition root and lifecycle
+  domain/              models, time, pure statistics (no IO at all)
+  db/                  connection, migrations, repositories
+  services/            ingest, charts, catalog, LLM gateway, dates
+  rendering/           HTML reports and formatting helpers
+  handlers/            one class per command, dependencies injected
+tests/
+```
+
+Rules that keep it testable:
+
+- `domain/` imports neither Telegram nor SQLite nor `httpx`.
+- Handlers receive an `AppContext`; there is no service locator and no
+  `bot_data` lookup at request time.
+- Repositories are the only place that writes SQL.
+
+## Development
+
+Requires [uv](https://docs.astral.sh/uv/). Python 3.13 is installed
+automatically.
+
+```bash
+make install     # uv sync --frozen
+make check       # ruff + mypy + pytest
+make test        # pytest only
+make run         # python -m statisbot
+```
 
 ## Configuration
 
@@ -75,24 +84,42 @@ Copy `config.example.toml` to `config.toml` and put the bot token in `.env`:
 
 ```dotenv
 STATISBOT_TELEGRAM__BOT_TOKEN=123456:ABC...
+STATISBOT_LLM__API_KEY=sk-or-v1-...
 ```
 
 Priority is environment, then `.env`, then `config.toml`, then defaults.
-Invalid configuration (unknown timezone, negative retention, malformed IDs)
-fails at startup rather than at 23:59.
+Invalid configuration (unknown timezone, unknown role, `chunk_size = 0`,
+`min_uptime = 101`) fails at startup rather than at 23:59.
+
+`allowed_chat_ids` starts empty on purpose: adding the bot to a group must not
+start archiving it. `admin_user_ids` gates `/estado`.
 
 ## Storage
 
 One SQLite file, WAL mode, one serialised writer and a small reader pool.
+
 `messages` holds the current state of each message; edits update the row and
-append to `message_edits`, so statistics never reason about revisions.
+append to `message_edits`, which carries the owner and the local date so both
+`/forget` and retention can delete it. `/forget` removes messages and edit
+history and sets an opt-out flag; messages from opted-out users are never
+stored again.
 
 `local_date` and `local_hour` are the columns every report uses. On a DST day
-the local day is 23 or 25 hours long, and that is fine, because no query builds
-a UTC range by hand.
+the local day is 23 or 25 hours long, which is fine because no query builds a
+UTC range by hand.
 
-Retention is a single statement against `local_date`, which is what makes the
-`RETENTION_DAYS` policy and `/forget` straightforward.
+## Deployment
+
+```bash
+cp config.example.toml config.toml   # optional; env vars are enough
+cp .env.example .env                 # then fill it in
+docker compose up -d --build
+```
+
+The image runs as an unprivileged user, has a read-only healthcheck
+(`python -m statisbot.health`), and keeps the database and nightly backups on a
+named volume. Nothing is exposed to the host but outbound Telegram and
+OpenRouter traffic.
 
 ## LLM policy
 
@@ -101,6 +128,29 @@ the free chat models on OpenRouter, exactly one is ZDR-eligible, and it is a
 tool-calling model. The realistic choice is a cheap ZDR model with a hard
 monthly cap, which costs roughly a tenth of a cent per daily digest.
 
-Model IDs are discovered from the OpenRouter catalog at runtime and filtered by
-capability, context, price and `safety_retention`, then cached in SQLite. They
-are not hardcoded, because the catalog changes constantly.
+Model selection has two modes:
+
+- **Preset** (`model = "@preset/cheapest"`): OpenRouter owns routing and
+  fallbacks. Change the preset in the dashboard and the bot follows without a
+  deploy.
+- **Discovery** (`model = ""`): statisbot joins `/api/v1/endpoints/zdr` with
+  `/api/v1/models`, filters by capability, context, price, uptime and
+  `safety_retention`, and picks the cheapest strict-ZDR model.
+
+Both modes send `provider: {zdr: true, data_collection: "deny"}` on every
+request, so a preset cannot weaken the privacy guarantee. Spend is recorded from
+OpenRouter's exact `usage.cost`; when that is missing the call is priced at a
+configurable ceiling instead of being recorded as free, so the budget cannot
+fail open. A malformed catalog response is rejected rather than replacing a
+working snapshot.
+
+## Tests
+
+`make check` runs 160+ tests in about a second. The interesting ones:
+
+- both DST transitions, and the 23/25-hour days they produce;
+- local midnight boundaries (a 23:30 UTC message belongs to the next local day);
+- duplicate delivery, edit audit, `/forget` deleting that audit, retention;
+- HTML escaping of display names;
+- provider failover, circuit breaking, budget refusal, chunked map-reduce;
+- the weekly job actually firing on Sunday, asserted on the APScheduler trigger.

@@ -13,13 +13,11 @@ dependencies = [
     "pydantic>=2.11",
     "pydantic-settings>=2.16",
     "python-telegram-bot[job-queue]>=22.8,<23",
-    "tenacity>=9.1",
     "tzdata>=2025.2",
 ]
 
 [dependency-groups]
 dev = [
-    "freezegun>=1.5",
     "mypy>=1.14",
     "pytest>=8.4",
     "pytest-asyncio>=1.0",

@@ -1,0 +1,296 @@
+"""LLM gateway: failover, budget, chunking and usage accounting.
+
+No network: the provider is a fake that records calls and can fail on demand.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+
+import pytest
+
+from statisbot.config import Settings
+from statisbot.domain.models import Message
+from statisbot.services.llm import Completion, LLMGateway, Role
+
+
+class FakeCatalog:
+    def __init__(self, models: list[str], prices: dict[str, tuple[float, float]] | None = None):
+        self.models = models
+        self.prices = prices or {}
+        self.queries: list[dict] = []
+
+    async def candidates(self, **kwargs) -> list[str]:
+        self.queries.append(kwargs)
+        return list(self.models)
+
+    async def price_of(self, model: str) -> tuple[float, float]:
+        return self.prices.get(model, (0.0, 0.0))
+
+    async def all_models(self) -> list:
+        return []
+
+
+class FakeClient:
+    def __init__(
+        self,
+        *,
+        failing: set[str] | None = None,
+        reply: str = "resumen",
+        cost: float | None = None,
+        served_model: str | None = None,
+    ) -> None:
+        self.failing = failing or set()
+        self.reply = reply
+        self.cost = cost
+        self.served_model = served_model
+        self.calls: list[str] = []
+
+    async def complete(self, *, model: str, **kwargs) -> Completion:
+        self.calls.append(model)
+        if model in self.failing:
+            raise RuntimeError("provider exploded")
+        return Completion(
+            text=self.reply,
+            prompt_tokens=1_000,
+            completion_tokens=100,
+            model=self.served_model,
+            cost=self.cost,
+        )
+
+
+def settings(**llm) -> Settings:
+    base = {"api_key": "test-key", "monthly_budget_usd": 1.0}
+    return Settings(llm={**base, **llm})
+
+
+def gateway(db, catalog, client, settings_override=None) -> LLMGateway:
+    return LLMGateway(
+        settings=settings_override or settings(),
+        db=db,
+        catalog=catalog,  # type: ignore[arg-type]
+        client=client,
+    )
+
+
+def messages(count: int) -> list[Message]:
+    return [
+        Message(
+            chat_id=-100,
+            message_id=index,
+            user_id=1,
+            username="pablo",
+            ts_utc=datetime(2026, 6, 1, 10, index % 60, tzinfo=UTC),
+            local_date=date(2026, 6, 1),
+            local_hour=10 + index % 12,
+            text=f"mensaje {index}",
+        )
+        for index in range(count)
+    ]
+
+
+async def test_single_chunk_returns_summary_and_records_usage(db) -> None:
+    catalog = FakeCatalog(["cheap/model"], {"cheap/model": (0.02, 0.2)})
+    client = FakeClient(reply="os reísteis mucho")
+    llm = gateway(db, catalog, client)
+
+    result = await llm.summarize(messages(3), chat_id=-100)
+
+    assert result == "os reísteis mucho"
+    assert client.calls == ["cheap/model"]
+
+    row = await db.fetchone("SELECT * FROM llm_usage")
+    assert row is not None
+    assert row["prompt_tokens"] == 1_000
+    assert row["cost_usd"] == pytest.approx(1_000 * 0.02 / 1e6 + 100 * 0.2 / 1e6)
+
+
+async def test_failover_to_the_next_model(db) -> None:
+    catalog = FakeCatalog(["broken/model", "working/model"])
+    client = FakeClient(failing={"broken/model"})
+    llm = gateway(db, catalog, client)
+
+    assert await llm.summarize(messages(2)) == "resumen"
+    assert client.calls == ["broken/model", "working/model"]
+
+
+async def test_no_candidates_returns_none(db) -> None:
+    client = FakeClient()
+    llm = gateway(db, FakeCatalog([]), client)
+    assert await llm.summarize(messages(2)) is None
+    assert client.calls == []
+
+
+async def test_budget_is_enforced_before_calling_any_provider(db) -> None:
+    catalog = FakeCatalog(["cheap/model"])
+    client = FakeClient()
+    llm = gateway(db, catalog, client, settings_override=settings(monthly_budget_usd=1.0))
+
+    await db.execute(
+        """
+        INSERT INTO llm_usage (chat_id, role, model, prompt_tokens, completion_tokens, cost_usd, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (-100, "fast", "x", 0, 0, 2.0, datetime.now(UTC).isoformat()),
+    )
+
+    assert await llm.summarize(messages(2)) is None
+    assert client.calls == []
+
+
+async def test_long_conversations_are_map_reduced(db) -> None:
+    catalog = FakeCatalog(["cheap/model"])
+    client = FakeClient()
+    llm = gateway(db, catalog, client, settings_override=settings(chunk_size=2))
+
+    result = await llm.summarize(messages(5))
+
+    assert result is not None
+    # 5 messages in chunks of 2 -> 3 map calls, then 1 reduce call.
+    assert len(client.calls) == 4
+
+
+async def test_messages_are_capped(db) -> None:
+    catalog = FakeCatalog(["cheap/model"])
+    client = FakeClient()
+    llm = gateway(
+        db,
+        catalog,
+        client,
+        settings_override=settings(chunk_size=10, max_messages_per_summary=3),
+    )
+
+    await llm.summarize(messages(50))
+    # 3 messages -> a single chunk, so a single call.
+    assert len(client.calls) == 1
+
+
+async def test_messages_without_text_are_skipped(db) -> None:
+    catalog = FakeCatalog(["cheap/model"])
+    client = FakeClient()
+    llm = gateway(db, catalog, client)
+
+    silent = [
+        Message(
+            chat_id=-100,
+            message_id=1,
+            user_id=1,
+            username="pablo",
+            ts_utc=datetime(2026, 6, 1, 10, tzinfo=UTC),
+            local_date=date(2026, 6, 1),
+            local_hour=10,
+            text=None,
+        )
+    ]
+    assert await llm.summarize(silent) is None
+    assert client.calls == []
+
+
+async def test_provider_options_send_zdr(db) -> None:
+    llm = gateway(db, FakeCatalog([]), FakeClient())
+    options = llm.provider_options()
+    assert options["provider"]["zdr"] is True
+    assert options["provider"]["data_collection"] == "deny"
+
+
+async def test_non_zdr_policy_drops_the_zdr_flag(db) -> None:
+    llm = gateway(
+        db,
+        FakeCatalog([]),
+        FakeClient(),
+        settings_override=settings(policy="non_zdr_fallback"),
+    )
+    assert "zdr" not in llm.provider_options()["provider"]
+
+
+async def test_repeated_failures_open_the_breaker(db) -> None:
+    catalog = FakeCatalog(["broken/model"])
+    client = FakeClient(failing={"broken/model"})
+    llm = gateway(db, catalog, client)
+
+    for _ in range(3):
+        assert await llm.summarize(messages(2)) is None
+
+    calls_before = len(client.calls)
+    assert await llm.summarize(messages(2)) is None
+    assert len(client.calls) == calls_before  # blocked, so not attempted again
+
+
+async def test_preset_is_used_instead_of_the_catalog(db) -> None:
+    catalog = FakeCatalog(["catalog/model"])
+    client = FakeClient()
+    llm = gateway(db, catalog, client, settings_override=settings(model="@preset/cheapest"))
+
+    assert await llm.summarize(messages(2)) == "resumen"
+    assert client.calls == ["@preset/cheapest"]
+    assert catalog.queries == []  # discovery is bypassed entirely
+
+
+async def test_preset_still_sends_zdr_options(db) -> None:
+    llm = gateway(
+        db,
+        FakeCatalog([]),
+        FakeClient(),
+        settings_override=settings(model="@preset/cheapest"),
+    )
+    options = llm.provider_options()["provider"]
+    assert options["zdr"] is True
+    assert options["data_collection"] == "deny"
+
+
+async def test_audio_role_ignores_the_preset(db) -> None:
+    catalog = FakeCatalog(["audio/model"])
+    llm = gateway(
+        db,
+        catalog,
+        FakeClient(),
+        settings_override=settings(model="@preset/cheapest"),
+    )
+    assert await llm.candidates_for(Role.AUDIO) == ["audio/model"]
+
+
+async def test_budget_is_rechecked_between_calls(db) -> None:
+    """A map-reduce run makes several calls; it must stop when the cap is hit."""
+    catalog = FakeCatalog(["cheap/model"])
+    client = FakeClient(cost=0.02)
+    llm = gateway(
+        db,
+        catalog,
+        client,
+        settings_override=settings(monthly_budget_usd=0.01, chunk_size=2),
+    )
+
+    assert await llm.summarize(messages(5)) is None
+    assert len(client.calls) == 1  # the second call was refused, not billed
+
+
+async def test_exact_provider_cost_is_preferred_over_price_maths(db) -> None:
+    catalog = FakeCatalog(["requested/model"], {"requested/model": (1_000.0, 1_000.0)})
+    client = FakeClient(cost=0.0123, served_model="actual/model")
+    llm = gateway(db, catalog, client)
+
+    await llm.summarize(messages(2))
+
+    row = await db.fetchone("SELECT model, cost_usd FROM llm_usage")
+    assert row is not None
+    assert row["model"] == "actual/model"
+    assert row["cost_usd"] == pytest.approx(0.0123)
+
+
+async def test_missing_cost_metadata_is_estimated_not_free(db) -> None:
+    """A call with no cost and no catalog price must not be recorded as free."""
+    catalog = FakeCatalog(["unknown/model"], {"unknown/model": (0.0, 0.0)})
+    client = FakeClient(cost=None, served_model="unknown/model")
+    llm = gateway(
+        db,
+        catalog,
+        client,
+        settings_override=settings(monthly_budget_usd=100.0, unknown_cost_price_per_m=1_000.0),
+    )
+
+    await llm.summarize(messages(2))
+
+    row = await db.fetchone("SELECT cost_usd FROM llm_usage")
+    assert row is not None
+    # 1_000 prompt + 100 completion tokens at $1000/M.
+    assert row["cost_usd"] == pytest.approx(1_100 * 1_000 / 1_000_000)

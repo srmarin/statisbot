@@ -1,14 +1,13 @@
 """Time windows offered by /resumen.
 
-Replaces the old fixed hour grid, which had two problems: its buttons were
-computed with hardcoded UTC offsets, and the last button silently covered the
-wrong range. These are relative to *now* and always correct.
+Relative to *now*, so they cannot drift with DST. The local date fields are
+computed here, once, rather than by the handler.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from statisbot.domain.time import ChatClock
 
@@ -28,6 +27,8 @@ class Window:
     label: str
     start: datetime
     end: datetime
+    local_start: date
+    local_end: date
 
 
 def build_window(key: str, clock: ChatClock, now: datetime | None = None) -> Window:
@@ -35,6 +36,7 @@ def build_window(key: str, clock: ChatClock, now: datetime | None = None) -> Win
         raise ValueError(f"unknown window: {key!r}")
 
     current = now or clock.now()
+    today = current.astimezone(clock.tz).date()
 
     match key:
         case "1h":
@@ -42,14 +44,23 @@ def build_window(key: str, clock: ChatClock, now: datetime | None = None) -> Win
         case "3h":
             start, end, label = current - timedelta(hours=3), current, "las últimas 3 horas"
         case "today":
-            today = current.astimezone(clock.tz).date()
             start, end = clock.day_bounds_utc(today)
             label = "hoy"
         case "yesterday":
-            yesterday = current.astimezone(clock.tz).date() - timedelta(days=1)
-            start, end = clock.day_bounds_utc(yesterday)
+            start, end = clock.day_bounds_utc(today - timedelta(days=1))
             label = "ayer"
-        case _:  # pragma: no cover - guarded by WINDOW_KEYS
+        case _:  # pragma: no cover - unreachable, guarded above
             raise ValueError(f"unknown window: {key!r}")
 
-    return Window(key=key, label=label, start=start, end=end)
+    local_start = clock.local_date(start)
+    # The end bound is exclusive, so step back an instant before taking its date.
+    local_end = clock.local_date(end - timedelta(microseconds=1))
+
+    return Window(
+        key=key,
+        label=label,
+        start=start,
+        end=end,
+        local_start=local_start,
+        local_end=local_end,
+    )

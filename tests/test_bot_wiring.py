@@ -6,11 +6,13 @@ The old bot registered a CallbackQueryHandler while polling with
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
-from telegram import Update
+from telegram import Chat, Message, MessageEntity, Update, User
 from telegram.ext import CallbackQueryHandler, CommandHandler
 
-from statisbot.bot import ALLOWED_UPDATES, build_application
+from statisbot.bot import ALLOWED_UPDATES, MESSAGE_FILTER, build_application
 from statisbot.config import Settings
 
 
@@ -38,11 +40,40 @@ def test_application_registers_callbacks_and_commands() -> None:
     assert {"stats", "semana", "resumen", "grafica", "top", "forget"} <= commands
 
 
-def test_scheduled_reports_are_registered() -> None:
+def test_scheduled_jobs_are_registered() -> None:
     application = build_application(settings())
     assert application.job_queue is not None
-    names = {job.name for job in application.job_queue.jobs()}
-    assert names == {"daily_digest", "weekly_digest"}
+    jobs = {job.name: job for job in application.job_queue.jobs()}
+    assert set(jobs) == {"daily_digest", "weekly_digest", "catalog", "retention", "backup"}
+
+    # PTB/APScheduler use 0 = Sunday. Asserting the trigger, not just the name,
+    # is what catches a wrong day.
+    assert "day_of_week='sun'" in str(jobs["weekly_digest"].trigger)
+    assert "mon" in str(jobs["daily_digest"].trigger)
+
+
+def test_service_messages_are_not_ingested() -> None:
+    chat = Chat(id=-100, type="group")
+    user = User(id=1, first_name="Ana", is_bot=False)
+
+    def update_with(**kwargs):
+        message = Message(
+            message_id=1,
+            date=datetime(2026, 6, 1, 10, tzinfo=UTC),
+            chat=chat,
+            from_user=user,
+            **kwargs,
+        )
+        return Update(update_id=1, message=message)
+
+    assert MESSAGE_FILTER.check_update(update_with(text="hola"))
+    assert not MESSAGE_FILTER.check_update(update_with(new_chat_members=[user]))
+    assert not MESSAGE_FILTER.check_update(
+        update_with(
+            text="/stats",
+            entities=[MessageEntity(type=MessageEntity.BOT_COMMAND, offset=0, length=6)],
+        )
+    )
 
 
 def test_missing_token_fails_with_an_explanation() -> None:

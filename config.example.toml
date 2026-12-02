@@ -12,11 +12,17 @@ log_level = "INFO"
 
 [telegram]
 # Only these chats are served. An empty set means "refuse everything", which is
-# the safe default: the bot must be explicitly enabled per group.
-allowed_chat_ids = [-1001190352220]
+# the safe default: the bot must be explicitly enabled per group. Replace the
+# placeholder with your group id.
+allowed_chat_ids = [-1001234567890]
+# Required for /estado. Find your user id with @userinfobot.
 admin_user_ids = []
 
 [llm]
+# Model selection. With a preset, OpenRouter owns routing and the model list,
+# so nothing here goes stale. Leave empty to let statisbot pick the cheapest
+# strict-ZDR model from the live catalog.
+model = "@preset/cheapest"
 # zdr_strict routes only to Zero Data Retention endpoints. This is enforced per
 # request (`provider.zdr`) and additionally by filtering the endpoint catalog on
 # safety_retention == false.
@@ -25,6 +31,9 @@ monthly_budget_usd = 1.0
 allow_non_zdr_fallback = false
 base_url = "https://openrouter.ai/api/v1"
 timeout_seconds = 30.0
+# If a provider omits cost metadata and the model is not in the catalog, price
+# the call at this ceiling instead of recording it as free.
+unknown_cost_price_per_m = 1.0
 
 [llm.roles.fast]
 min_context = 16000
