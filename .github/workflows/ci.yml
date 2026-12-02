@@ -58,6 +58,24 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # Prove the runtime image can import the package, open a database and run
+      # every migration. No secrets and no network: the defaults are enough.
+      # --entrypoint bypasses the bot's ENTRYPOINT; the dedicated subdirectory
+      # matters because the connection refuses to chmod a system directory.
+      - name: Smoke test image
+        run: |
+          docker run --rm --user 10001:10001 --entrypoint python statisbot:ci -c "
+          import asyncio
+          from pathlib import Path
+          from statisbot.db.connection import Database
+          async def main():
+              db = Database(Path('/tmp/statisbot-smoke/statisbot.db'))
+              await db.connect()
+              print('schema', await db.scalar('PRAGMA user_version'))
+              await db.close()
+          asyncio.run(main())
+          "
+
   publish:
     name: Publish image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 import pytest
 
@@ -13,6 +14,17 @@ from statisbot.domain.models import Message, MessageKind
 from statisbot.domain.time import ChatClock
 
 MADRID = ChatClock("Europe/Madrid")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a developer's local config out of every test.
+
+    ``Settings`` reads ``config.toml`` and ``.env`` relative to the working
+    directory, so running from an empty directory is what makes the defaults
+    the actual defaults.
+    """
+    monkeypatch.chdir(tmp_path)
 
 
 @pytest.fixture

@@ -6,14 +6,13 @@ They return domain objects, so handlers and statistics never see a Row.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
 
 import aiosqlite
 
 from statisbot.db.connection import Database
-from statisbot.domain.models import Message, MessageKind, UserCount
+from statisbot.domain.models import IngestResult, Message, MessageKind, UserCount
 from statisbot.domain.time import iso_utc, parse_iso_utc
 
 _INSERT_MESSAGE = """
@@ -63,16 +62,6 @@ def _params(message: Message) -> tuple[Any, ...]:
         message.reply_to,
         message.revision,
     )
-
-
-@dataclass(frozen=True, slots=True)
-class IngestResult:
-    attempted: int
-    inserted: int
-
-    @property
-    def duplicates(self) -> int:
-        return self.attempted - self.inserted
 
 
 class MessageRepository:
@@ -127,13 +116,6 @@ class MessageRepository:
             (chat_id,),
         )
         return int(value or 0)
-
-    async def latest_message_id(self, chat_id: int) -> int | None:
-        value = await self._db.scalar(
-            "SELECT MAX(message_id) FROM messages WHERE chat_id = ?",
-            (chat_id,),
-        )
-        return None if value is None else int(value)
 
     async def apply_edit(
         self,

@@ -2,11 +2,11 @@
 
 from statisbot.db.connection import Database
 from statisbot.db.repositories import (
-    IngestResult,
     JobRunRepository,
     MessageRepository,
     UserRepository,
 )
+from statisbot.domain.models import IngestResult
 
 __all__ = [
     "Database",

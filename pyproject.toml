@@ -27,9 +27,7 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-# src/ is the pre-revamp code; it is removed in phase 2. Linting it would only
-# produce noise that nobody is going to fix.
-extend-exclude = ["src", ".venv"]
+extend-exclude = [".venv"]
 
 [tool.ruff.lint]
 select = [

@@ -264,12 +264,6 @@ async def test_resolve_is_case_insensitive_for_accents(db) -> None:
     assert await users.resolve(-100, "nadie") is None
 
 
-async def test_latest_message_id(repo, make_message) -> None:
-    assert await repo.latest_message_id(-100) is None
-    await repo.insert_many([make_message(message_id=7), make_message(message_id=42)])
-    assert await repo.latest_message_id(-100) == 42
-
-
 async def test_media_kind_roundtrips(repo, make_message) -> None:
     await repo.insert_many([make_message(message_id=1, kind=MessageKind.STICKER, text=None)])
     messages = await repo.for_day(-100, date(2026, 6, 1))

@@ -153,7 +153,8 @@ class TelegramConfig(BaseModel):
 
 
 class Settings(BaseSettings):
-    """Root settings object. Import :func:`get_settings` instead of building one."""
+    """Root settings object. Load it with :func:`load_settings`; constructing it
+    directly is only for tests."""
 
     model_config = SettingsConfigDict(
         env_prefix="STATISBOT_",

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from statisbot.config import Settings
 from statisbot.db.connection import Database
 from statisbot.db.repositories import JobRunRepository, MessageRepository, UserRepository
+from statisbot.domain.ports import JobRunStore, MessageStore, UserStore
 from statisbot.domain.time import ChatClock, parse_iso_utc
 from statisbot.services.catalog import ModelCatalog
 from statisbot.services.llm import LLMGateway, OpenRouterClient
@@ -49,9 +50,9 @@ class AppContext:
     settings: Settings
     clock: ChatClock
     db: Database
-    messages: MessageRepository
-    users: UserRepository
-    jobs: JobRunRepository
+    messages: MessageStore
+    users: UserStore
+    jobs: JobRunStore
     summarizer: Summarizer
     catalog: ModelCatalog | None = None
     summary_cooldown: float = 3.0

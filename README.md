@@ -80,19 +80,26 @@ make run         # python -m statisbot
 
 ## Configuration
 
-Copy `config.example.toml` to `config.toml` and put the bot token in `.env`:
+`config.toml` is for local runs. Copy `config.example.toml` to `config.toml`
+and put the secrets in `.env`. The Docker image does **not** include a
+`config.toml`: in a container the whole configuration comes from `.env` or the
+environment. Start from `.env.example`:
 
 ```dotenv
 STATISBOT_TELEGRAM__BOT_TOKEN=123456:ABC...
 STATISBOT_LLM__API_KEY=sk-or-v1-...
+STATISBOT_TELEGRAM__ALLOWED_CHAT_IDS='[-1001234567890]'
+STATISBOT_TELEGRAM__ADMIN_USER_IDS='[123456789]'
 ```
+
+`allowed_chat_ids` and `admin_user_ids` are JSON arrays. The allowlist starts
+empty on purpose: adding the bot to a group must not start archiving it, and an
+empty allowlist refuses every chat. A group id is negative, so keep the quotes
+when the value starts with `-`. `admin_user_ids` gates `/estado`.
 
 Priority is environment, then `.env`, then `config.toml`, then defaults.
 Invalid configuration (unknown timezone, unknown role, `chunk_size = 0`,
 `min_uptime = 101`) fails at startup rather than at report time.
-
-`allowed_chat_ids` starts empty on purpose: adding the bot to a group must not
-start archiving it. `admin_user_ids` gates `/estado`.
 
 ## Storage
 
@@ -105,14 +112,28 @@ history and sets an opt-out flag; messages from opted-out users are never
 stored again.
 
 `local_date` and `local_hour` are the columns every report uses. On a DST day
-the local day is 23 or 25 hours long, which is fine because no query builds a
-UTC range by hand.
+the local day is 23 or 25 hours long; reports filter on those columns, and only
+the relative `/resumen` windows build a UTC range (`ChatClock.day_bounds_utc`)
+to find the edges of a local day.
+
+Privacy is enforced at the file level as well: the live database, its WAL and
+SHM files are `0600`, the data directory is `0700`, and nightly backups are
+`0600`. `/forget` deletes the requester's messages and edit history, scrubs
+them from every backup in the directory, and opts the user out of future
+storage. Retention prunes messages and edits, known users, LLM usage and job
+runs; operational ledgers keep a 90-day floor even when `retention_days` is 0.
+`app_meta` records the timezone the local columns were ingested with, and
+changing `app.tz` backfills `local_date`/`local_hour` instead of mixing two
+zones in one table.
 
 ## Deployment
 
+The image is configured entirely through `.env` / environment variables; it
+does not ship a `config.toml`. That file is only read by `make run` from the
+project root.
+
 ```bash
-cp config.example.toml config.toml   # optional; env vars are enough
-cp .env.example .env                 # then fill it in
+cp .env.example .env   # fill in the bot token, allowlist and admin ids
 docker compose up -d --build
 ```
 
@@ -120,6 +141,12 @@ The image runs as an unprivileged user, has a read-only healthcheck
 (`python -m statisbot.health`), and keeps the database and nightly backups on a
 named volume. Nothing is exposed to the host but outbound Telegram and
 OpenRouter traffic.
+
+The healthcheck verifies that the database is readable, that the scheduler's
+60-second heartbeat is fresh, and that Telegram `getMe` accepts the token.
+Compose sets `stop_grace_period: 120s` so a background summary, which has a
+90-second deadline, can finish before Docker sends `SIGKILL`. Docker only
+reports an unhealthy container; it does not restart it by itself.
 
 ## LLM policy
 
@@ -165,7 +192,7 @@ working snapshot.
 
 ## Tests
 
-`make check` runs 160+ tests in about a second. The interesting ones:
+`make check` runs 230+ tests in about a second. The interesting ones:
 
 - both DST transitions, and the 23/25-hour days they produce;
 - local midnight boundaries (a 23:30 UTC message belongs to the next local day);
@@ -173,3 +200,11 @@ working snapshot.
 - HTML escaping of display names;
 - provider failover, circuit breaking, budget refusal, chunked map-reduce;
 - the weekly job actually firing on Monday, asserted on the APScheduler trigger.
+
+## Limitations
+
+- Docker's health status is informational. The image has no autoheal of its
+  own, so an unhealthy container is only restarted if an external restart
+  policy or a tool such as `autoheal` is watching it.
+- A preset's routing happens on OpenRouter's side and cannot be inspected by the
+  bot. Only discovery can verify every endpoint at request time.

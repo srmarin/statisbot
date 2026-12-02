@@ -23,7 +23,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
+
+import httpx
 
 from statisbot.config import RoleConfig, Settings
 from statisbot.db.connection import Database
@@ -117,12 +119,16 @@ class OpenRouterClient:
         app_url: str,
         app_title: str,
         timeout: float,
+        http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self._api_key = api_key
         self._base_url = base_url
         self._app_url = app_url
         self._app_title = app_title
         self._timeout = timeout
+        # Injected only by tests (``httpx.MockTransport``). Production leaves it
+        # ``None`` and the SDK builds its own client on first use.
+        self._http_client = http_client
         self._client: Any | None = None
 
     def _client_instance(self) -> Any:
@@ -135,6 +141,10 @@ class OpenRouterClient:
                 timeout=self._timeout,
                 max_retries=0,  # the gateway owns retries and failover
                 default_headers={"HTTP-Referer": self._app_url, "X-Title": self._app_title},
+                # The SDK types this parameter as its vendored ``httpx2``
+                # client; the API is httpx-compatible, and production passes
+                # ``None`` anyway.
+                http_client=cast("Any", self._http_client),
             )
         return self._client
 

@@ -13,6 +13,10 @@ services:
       STATISBOT_APP__DB_PATH: /app/data/statisbot.db
     volumes:
       - statisbot-data:/app/data
+      # Optional: mount a local config.toml read-only. Not required; the image
+      # is configured through .env / environment variables alone. This is only
+      # useful to mirror a `make run` setup.
+      # - ./config.toml:/app/config.toml:ro
     logging:
       driver: json-file
       options:

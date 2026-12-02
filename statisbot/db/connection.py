@@ -21,12 +21,13 @@ import logging
 import os
 from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import asynccontextmanager, suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import aiosqlite
 
-from statisbot.db.migrations import migrate
+from statisbot.db.migrations import LATEST_VERSION, current_version, migrate
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,13 @@ class Database:
 
         writer = await aiosqlite.connect(self._path)
         await _configure(writer)
+        version = await current_version(writer)
+        if 0 < version < LATEST_VERSION and self._path.exists():
+            try:
+                await _backup_before_migration(writer, self._path, version)
+            except BaseException:
+                await writer.close()
+                raise
         await migrate(writer)
         self._writer = writer
 
@@ -253,6 +261,51 @@ class Database:
                 raise
             await asyncio.to_thread(temporary.chmod, FILE_MODE)
             await asyncio.to_thread(os.replace, temporary, destination)
+
+
+def _pre_migration_backup_path(path: Path, version: int) -> Path:
+    """Pick a timestamped name that no previous attempt has taken."""
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    base = f"{path.stem}-pre-v{version}-{timestamp}"
+    destination = path.with_name(f"{base}.db")
+    counter = 1
+    while destination.exists():
+        destination = path.with_name(f"{base}-{counter}.db")
+        counter += 1
+    return destination
+
+
+async def _backup_before_migration(
+    writer: aiosqlite.Connection,
+    path: Path,
+    version: int,
+) -> None:
+    """Snapshot ``path`` before an upgrade touches it.
+
+    An upgrade without a backup is riskier than a failed start, so any error
+    here is raised and ``connect`` refuses to migrate. The snapshot is built
+    under a temporary name and moved into place, matching the nightly backup,
+    and it is never written over an existing file.
+    """
+    destination = _pre_migration_backup_path(path, version)
+    temporary = _sidecar(destination, ".tmp")
+    try:
+        await asyncio.to_thread(temporary.unlink, True)
+        target = await aiosqlite.connect(temporary)
+        try:
+            await writer.backup(target)
+            await target.commit()
+        finally:
+            await target.close()
+        await asyncio.to_thread(temporary.chmod, FILE_MODE)
+        await asyncio.to_thread(os.replace, temporary, destination)
+    except Exception as exc:
+        await asyncio.to_thread(temporary.unlink, True)
+        raise RuntimeError(
+            f"could not back up schema v{version} before migrating {path}: {exc}; "
+            "the database was left untouched"
+        ) from exc
+    logger.info("pre-migration backup written to %s", destination)
 
 
 def _sidecar(path: Path, suffix: str) -> Path:

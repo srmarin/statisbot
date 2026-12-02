@@ -68,6 +68,7 @@ async def _post_init(application: TelegramApp) -> None:
         context.settings.app.db_path,
         "on" if context.settings.llm.enabled else "off",
     )
+    logger.debug("settings: %s", context.settings.as_public_dict())
 
 
 async def _post_shutdown(application: TelegramApp) -> None:

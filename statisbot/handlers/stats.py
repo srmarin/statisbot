@@ -7,10 +7,10 @@ from datetime import timedelta
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from statisbot.domain.stats import summarize_day, summarize_range
 from statisbot.handlers.base import BaseHandler
-from statisbot.rendering.reports import day_report, top_report, unknown_date_text, week_report
+from statisbot.rendering.reports import top_report, unknown_date_text
 from statisbot.services.dates import parse_local_date
+from statisbot.services.reports import day_report_for, week_report_for
 
 
 class StatsHandlers(BaseHandler):
@@ -28,8 +28,8 @@ class StatsHandlers(BaseHandler):
                 return
             day = parsed
 
-        stats = summarize_day(day, await self.app.messages.for_day(chat_id, day))
-        await self.reply(update, day_report(stats))
+        report = await day_report_for(self.app.messages, chat_id, day)
+        await self.reply(update, report)
 
     async def weekly(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         chat_id = self.chat_id(update)
@@ -39,10 +39,8 @@ class StatsHandlers(BaseHandler):
         start = self.app.clock.week_start(self.app.clock.today())
         if context.args and context.args[0].lower() in {"pasada", "anterior", "last"}:
             start -= timedelta(days=7)
-        end = start + timedelta(days=6)
 
-        messages = await self.app.messages.for_range(chat_id, start, end)
-        await self.reply(update, week_report(summarize_range(start, end, messages)))
+        await self.reply(update, await week_report_for(self.app.messages, chat_id, start))
 
     async def top(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         chat_id = self.chat_id(update)

@@ -13,10 +13,9 @@ from pathlib import Path
 
 from telegram.ext import ContextTypes
 
-from statisbot.domain.stats import summarize_day, summarize_range
 from statisbot.handlers.base import BaseHandler, BotSender
-from statisbot.rendering.reports import day_report, week_report
 from statisbot.services.backups import prune_expired_backups
+from statisbot.services.reports import day_report_for, week_report_for
 
 logger = logging.getLogger(__name__)
 
@@ -88,17 +87,13 @@ class JobRunner(BaseHandler):
 
     def _day_builder(self, day: date) -> ReportBuilder:
         async def build(chat_id: int) -> str:
-            messages = await self.app.messages.for_day(chat_id, day)
-            return day_report(summarize_day(day, messages))
+            return await day_report_for(self.app.messages, chat_id, day)
 
         return build
 
     def _week_builder(self, start: date) -> ReportBuilder:
-        end = start + timedelta(days=6)
-
         async def build(chat_id: int) -> str:
-            messages = await self.app.messages.for_range(chat_id, start, end)
-            return week_report(summarize_range(start, end, messages))
+            return await week_report_for(self.app.messages, chat_id, start)
 
         return build
 

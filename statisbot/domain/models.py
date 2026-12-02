@@ -86,6 +86,18 @@ class Message:
 
 
 @dataclass(frozen=True, slots=True)
+class IngestResult:
+    """Outcome of one ingest batch: how much was offered and how much was new."""
+
+    attempted: int
+    inserted: int
+
+    @property
+    def duplicates(self) -> int:
+        return self.attempted - self.inserted
+
+
+@dataclass(frozen=True, slots=True)
 class UserCount:
     user_id: int
     username: str

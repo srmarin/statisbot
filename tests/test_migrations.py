@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import aiosqlite
 import pytest
 
+from statisbot.db.connection import Database
 from statisbot.db.migrations import (
     LATEST_VERSION,
     add_column_if_missing,
@@ -42,6 +44,29 @@ async def test_fresh_database_reaches_latest(connection: aiosqlite.Connection) -
     assert {"status", "reserved_until"} <= usage
 
     assert await table_columns(connection, "app_meta") == {"key", "value"}
+
+
+async def test_upgrade_snapshots_the_database_at_its_current_version(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "statisbot.db"
+    conn = await aiosqlite.connect(path)
+    try:
+        assert await migrate(conn, target=3) == 3
+    finally:
+        await conn.close()
+
+    database = Database(path, readers=1)
+    try:
+        await database.connect()
+        assert await database.scalar("PRAGMA user_version") == LATEST_VERSION
+    finally:
+        await database.close()
+
+    backups = await asyncio.to_thread(lambda: list(tmp_path.glob("statisbot-pre-v3-*.db")))
+    assert len(backups) == 1
+    mode = await asyncio.to_thread(lambda: backups[0].stat().st_mode & 0o777)
+    assert mode == 0o600
 
 
 async def test_v5_is_idempotent(connection: aiosqlite.Connection) -> None:
