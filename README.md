@@ -17,7 +17,7 @@ Python 3.13, SQLite, python-telegram-bot, OpenRouter.
 | `/top [hoy\|semana\|todo]` | leaderboard |
 | `/all` | mention everyone the bot has seen |
 | `/privacidad` | what is stored and for how long |
-| `/progreso [on\|off]` | delete my game progress and stop recording it |
+| `/progreso [on\|off]` | delete my progression metadata or re-enable recording (alias `/juego`) |
 | `/forget` | delete everything of mine, including messages and backups |
 | `/estado` | admin: timezone, retention, catalog and LLM spend |
 
@@ -28,8 +28,8 @@ Scheduled work, all in the configured timezone:
 | 00:00:05 daily | daily report for the completed day |
 | 00:00:05 Monday | weekly report for the completed Monday–Sunday week |
 | 04:10 | refresh the OpenRouter model catalog |
-| 04:20 | delete data older than `retention_days` |
-| 04:30 | database backup, keeping the last 14 |
+| 04:20 | retention: messages/edits at `retention_days`; progression at `stats_retention_days` when configured; 90-day ledger floor |
+| 04:30 | daily backup; keeps 14 daily snapshots and 2 pre-migration copies per schema version |
 
 ## Why the rewrite
 
@@ -38,12 +38,12 @@ The previous version worked, but four bugs were baked into its structure:
 | Bug | Cause |
 |---|---|
 | Every daily report covered the wrong hours | aware datetimes written as UTC, naive datetimes queried, `+2` patched at four call sites |
-| The `/summary` keyboard did nothing | `allowed_updates=Update.MESSAGE` excludes `callback_query` |
+| The `/resumen` keyboard did nothing | `allowed_updates=Update.MESSAGE` excludes `callback_query` |
 | The weekly report covered six days | the query range ended at Sunday midnight |
 | Any username with `_` broke a report | manual MarkdownV2 escaping |
 
 The fix is structural. `local_date` and `local_hour` are derived **once, at
-ingest**, and every report filters on those columns. DST is handled by
+ingest**, and the daily, weekly, top and chart queries filter on those columns. DST is handled by
 `zoneinfo`, not arithmetic, and both transitions are covered by tests.
 
 ## Layout
@@ -65,7 +65,9 @@ Rules that keep it testable:
 - `domain/` imports neither Telegram nor SQLite nor `httpx`.
 - Handlers receive an `AppContext`; there is no service locator and no
   `bot_data` lookup at request time.
-- Repositories are the only place that writes SQL.
+- Handlers never write SQL. Persistence lives behind `db/`; the services that
+  own a side ledger (`llm_usage`, `model_catalog`, backups) keep those
+  statements next to that logic.
 
 ## Development
 
@@ -113,9 +115,9 @@ One SQLite file, WAL mode, one serialised writer and a small reader pool.
 
 `messages` holds the current state of each message; edits update the row and
 append to `message_edits`, which carries the owner and the local date so both
-`/forget` and retention can delete it. `/forget` removes messages and edit
-history and sets an opt-out flag; messages from opted-out users are never
-stored again.
+`/forget` and retention can delete it. `/forget` removes messages, edit
+history, activity metadata, the rollup and preferences, and sets an opt-out
+flag; messages from opted-out users are never stored again.
 
 `activity_events` is the durable, text-free ledger behind progression: who
 spoke, when, what kind of message it was and the reply graph. It outlives
@@ -127,7 +129,7 @@ independently (unset means keep indefinitely). `/progreso off` deletes a
 member's progression in that chat, stops future recording and scrubs the
 progression tables from backups; messages are untouched.
 
-`local_date` and `local_hour` are the columns every report uses. On a DST day
+`local_date` and `local_hour` are the columns the daily, weekly, top and chart queries use. On a DST day
 the local day is 23 or 25 hours long; reports filter on those columns, and only
 the relative `/resumen` windows build a UTC range (`ChatClock.day_bounds_utc`)
 to find the edges of a local day.
@@ -181,9 +183,9 @@ request still permits "Safety Retention" endpoints unless the account setting
 excludes them, which is why discovery filters them out here and every request
 also sends `data_collection: "deny"`.
 
-Free and ZDR barely overlap: of the free chat models on OpenRouter, exactly one
-is ZDR-eligible, and it is a tool-calling model. The realistic choice is a cheap
-ZDR model, which costs roughly a tenth of a cent per daily digest. Before each
+Free and ZDR barely overlap, and the catalog changes constantly: discovery is
+the only reliable source. At the time of writing, the cheapest ZDR options are
+paid models costing on the order of a tenth of a cent per daily digest. Before each
 call the gateway reserves its worst-case cost — the most expensive candidate's
 rates applied to the estimated prompt plus the full completion allowance — and
 the reservation counts towards the monthly total alongside billed calls. A call
@@ -205,13 +207,17 @@ Model selection has two modes:
   which endpoints a preset may route to; for the strict endpoint-level guarantee
   use discovery, or create the preset with ZDR-only routing in the dashboard.
 
-On every request the provider options include `zdr: true`, `data_collection:
-"deny"`, `require_parameters: true` and `sort: "price"`; when the role defines a
-finite `max_price_in_per_m`, `max_price` caps both prompt and completion at that
-figure. Spend is recorded from OpenRouter's exact `usage.cost`; when that is
-missing the call is priced at a configurable ceiling instead of being recorded
-as free. A malformed catalog response is rejected rather than replacing a
-working snapshot.
+Under the default `zdr_strict` policy, every request's provider options include
+`zdr: true`, `data_collection: "deny"`, `require_parameters: true` and
+`sort: "price"`; when the role defines a finite `max_price_in_per_m`, `max_price`
+caps both prompt and completion at that figure. `policy = "non_zdr_fallback"`
+is an escape hatch: it still sends `data_collection: "deny"` but drops the ZDR
+and price constraints, so it is not the strict guarantee.
+
+Spend is recorded from OpenRouter's exact `usage.cost`; when that is missing the
+call is priced at a configurable ceiling instead of being recorded as free. A
+malformed catalog response is rejected rather than replacing a working
+snapshot.
 
 ## Tests
 

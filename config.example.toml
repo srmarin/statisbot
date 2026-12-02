@@ -7,6 +7,10 @@
 [app]
 tz = "Europe/Madrid"
 retention_days = 365
+# Activity metadata (who spoke, when, to whom; never the text) outlives
+# message retention. Unset keeps it indefinitely; an integer prunes it on its
+# own window. It should not be shorter than retention_days.
+# stats_retention_days = 730
 db_path = "data/statisbot.db"
 log_level = "INFO"
 
