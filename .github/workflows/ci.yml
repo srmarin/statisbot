@@ -49,11 +49,15 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       # Build only. Publishing happens from main, never from a pull request.
+      # load: true exports the image into the runner's Docker daemon; the
+      # Buildx container driver otherwise keeps it in the build cache only,
+      # and the smoke test below could not find it.
       - name: Build
         uses: docker/build-push-action@v6
         with:
           context: .
           push: false
+          load: true
           tags: statisbot:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
