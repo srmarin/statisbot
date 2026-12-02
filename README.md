@@ -123,25 +123,39 @@ OpenRouter traffic.
 
 ## LLM policy
 
-Strict Zero Data Retention through OpenRouter. Free and ZDR barely overlap: of
-the free chat models on OpenRouter, exactly one is ZDR-eligible, and it is a
-tool-calling model. The realistic choice is a cheap ZDR model with a hard
-monthly cap, which costs roughly a tenth of a cent per daily digest.
+Strict Zero Data Retention through OpenRouter, enforced per endpoint. A model
+can have several endpoints behind it and OpenRouter routes each request per
+endpoint, so strictness is not a property of the model alone: every active
+endpoint of the chosen model must be safety-retention-free. `zdr: true` on a
+request still permits "Safety Retention" endpoints unless the account setting
+excludes them, which is why discovery filters them out here and every request
+also sends `data_collection: "deny"`.
+
+Free and ZDR barely overlap: of the free chat models on OpenRouter, exactly one
+is ZDR-eligible, and it is a tool-calling model. The realistic choice is a cheap
+ZDR model, which costs roughly a tenth of a cent per daily digest. The budget is
+checked before each call.
 
 Model selection has two modes:
 
-- **Preset** (`model = "@preset/cheapest"`): OpenRouter owns routing and
-  fallbacks. Change the preset in the dashboard and the bot follows without a
-  deploy.
-- **Discovery** (`model = ""`): statisbot joins `/api/v1/endpoints/zdr` with
-  `/api/v1/models`, filters by capability, context, price, uptime and
-  `safety_retention`, and picks the cheapest strict-ZDR model.
+- **Discovery** (`model = ""`, the default): statisbot joins
+  `/api/v1/endpoints/zdr` with `/api/v1/models`, keeps only active endpoints
+  that support `temperature` and `max_tokens`, then aggregates each model
+  conservatively: the smallest context, the highest price and the lowest
+  completion cap across its eligible endpoints. A model is strict-ZDR only if
+  every one of those endpoints is safety-retention-free.
+- **Preset** (`model = "@preset/cheapest"`, opt-in): OpenRouter owns routing and
+  fallbacks. The preset must exist in the OpenRouter dashboard first. The bot
+  still sends `zdr: true` and `data_collection: "deny"`, but it cannot inspect
+  which endpoints a preset may route to; for the strict endpoint-level guarantee
+  use discovery, or create the preset with ZDR-only routing in the dashboard.
 
-Both modes send `provider: {zdr: true, data_collection: "deny"}` on every
-request, so a preset cannot weaken the privacy guarantee. Spend is recorded from
-OpenRouter's exact `usage.cost`; when that is missing the call is priced at a
-configurable ceiling instead of being recorded as free, so the budget cannot
-fail open. A malformed catalog response is rejected rather than replacing a
+On every request the provider options include `zdr: true`, `data_collection:
+"deny"`, `require_parameters: true` and `sort: "price"`; when the role defines a
+finite `max_price_in_per_m`, `max_price` caps both prompt and completion at that
+figure. Spend is recorded from OpenRouter's exact `usage.cost`; when that is
+missing the call is priced at a configurable ceiling instead of being recorded
+as free. A malformed catalog response is rejected rather than replacing a
 working snapshot.
 
 ## Tests

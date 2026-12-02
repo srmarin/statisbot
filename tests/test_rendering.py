@@ -110,9 +110,18 @@ def test_window_report_includes_summary_when_present(make_message) -> None:
 
 
 def test_privacy_text_mentions_retention_and_forget() -> None:
-    text = privacy_text(365)
+    text = privacy_text(365, "zdr_strict")
     assert "365 días" in text
     assert "/forget" in text
+    assert "Zero Data Retention" in text
+    assert "sin retención de seguridad" in text
+
+
+def test_privacy_text_differs_when_a_non_zdr_fallback_is_allowed() -> None:
+    strict = privacy_text(365, "zdr_strict")
+    fallback = privacy_text(365, "non_zdr_fallback")
+    assert fallback != strict
+    assert "sin esa garantía" in fallback
 
 
 def test_help_lists_the_commands() -> None:

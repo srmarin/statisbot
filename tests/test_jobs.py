@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -85,3 +86,19 @@ async def test_backup_writes_a_file(db, make_message, tmp_path: Path) -> None:
     backups = list((tmp_path / "backups").glob("statisbot-*.db"))
     assert len(backups) == 1
     assert backups[0].stat().st_size > 0
+    assert stat.S_IMODE(backups[0].stat().st_mode) == 0o600
+
+
+async def test_retention_prunes_backups_older_than_the_window(db, tmp_path: Path) -> None:
+    app = AppContext.build(settings(retention_days=30, db_path=tmp_path / "live.db"), db=db)
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    old = app.clock.today() - timedelta(days=60)
+    recent = app.clock.today() - timedelta(days=1)
+    (backup_dir / f"statisbot-{old.isoformat()}.db").write_text("x")
+    (backup_dir / f"statisbot-{recent.isoformat()}.db").write_text("x")
+
+    await JobRunner(app).retention(SimpleNamespace())
+
+    remaining = sorted(path.name for path in backup_dir.glob("statisbot-*.db"))
+    assert remaining == [f"statisbot-{recent.isoformat()}.db"]

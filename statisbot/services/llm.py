@@ -5,7 +5,8 @@ local server differ only in configuration. What this layer adds is the part that
 matters operationally:
 
 * candidate models come from the ZDR catalog, cheapest first;
-* requests carry ``provider.zdr`` and ``data_collection: deny``;
+* requests carry ``provider.zdr``, ``data_collection: deny`` and a price-sorted
+  routing preference capped by the role's maximum price;
 * failures advance to the next model, with a circuit breaker per model;
 * every call is priced and written to ``llm_usage``, and a monthly cap refuses
   new work instead of quietly billing;
@@ -16,13 +17,14 @@ from __future__ import annotations
 
 import inspect
 import logging
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Protocol
 
-from statisbot.config import Settings
+from statisbot.config import RoleConfig, Settings
 from statisbot.db.connection import Database
 from statisbot.domain.models import Message
 from statisbot.domain.time import iso_utc
@@ -34,7 +36,6 @@ logger = logging.getLogger(__name__)
 class Role(StrEnum):
     FAST = "fast"
     SMART = "smart"
-    AUDIO = "audio"
 
 
 MAX_TEXT_CHARS = 500
@@ -275,7 +276,7 @@ class LLMGateway:
             logger.warning("monthly LLM budget exhausted; refusing further calls")
             return None
 
-        for model in await self.candidates_for(role):
+        for model in await self.candidates_for(role, min_completion_tokens=max_tokens):
             if self._is_blocked(model):
                 continue
             try:
@@ -285,7 +286,7 @@ class LLMGateway:
                     user=user,
                     temperature=temperature,
                     max_tokens=max_tokens,
-                    extra_body=self.provider_options(),
+                    extra_body=self.provider_options(role),
                 )
             except Exception as exc:
                 self._register_failure(model, exc)
@@ -299,28 +300,41 @@ class LLMGateway:
         logger.warning("no model available for role %s", role)
         return None
 
-    async def candidates_for(self, role: str) -> list[str]:
+    async def candidates_for(self, role: str, *, min_completion_tokens: int = 0) -> list[str]:
         preset = self._settings.llm.model.strip()
-        if preset and role is not Role.AUDIO:
-            # An explicit preset owns model selection. Audio still needs a model
-            # that accepts audio input, which a generic preset may not be.
+        if preset:
+            # An explicit preset owns model selection; routing still carries the
+            # same provider options, so it cannot weaken the policy.
             return [preset]
 
-        config = self._settings.llm.roles.get(role) or self._settings.llm.roles["fast"]
+        config = self._role_config(role)
         return await self._catalog.candidates(
             min_context=config.min_context,
             max_price_in_per_m=config.max_price_in_per_m,
             min_uptime=self._settings.llm.min_uptime,
-            require_audio=role is Role.AUDIO,
+            min_completion_tokens=min_completion_tokens,
             strict_zdr=self._settings.llm.policy != "non_zdr_fallback",
         )
 
-    def provider_options(self) -> dict[str, Any]:
+    def provider_options(self, role: str) -> dict[str, Any]:
+        """Provider routing options for ``role``.
+
+        Strict mode pins ZDR, denies data collection and requires the endpoint
+        to support the parameters we send. ``sort: price`` plus ``max_price``
+        keeps OpenRouter from routing to an endpoint above the role's ceiling.
+        """
         options: dict[str, Any] = {"data_collection": "deny"}
         if self._settings.llm.policy != "non_zdr_fallback":
             options["zdr"] = True
             options["require_parameters"] = True
+            options["sort"] = "price"
+            cap = self._role_config(role).max_price_in_per_m
+            if cap is not None and math.isfinite(cap):
+                options["max_price"] = {"prompt": cap, "completion": cap}
         return {"provider": options}
+
+    def _role_config(self, role: str) -> RoleConfig:
+        return self._settings.llm.roles.get(role) or self._settings.llm.roles["fast"]
 
     def _is_blocked(self, model: str) -> bool:
         until = self._blocked_until.get(model)

@@ -28,14 +28,13 @@ class RoleConfig(BaseModel):
     max_price_in_per_m: float | None = None
 
 
-KNOWN_ROLES = frozenset({"fast", "smart", "audio"})
+KNOWN_ROLES = frozenset({"fast", "smart"})
 
 
 def _default_roles() -> dict[str, RoleConfig]:
     return {
         "fast": RoleConfig(min_context=16_000, max_price_in_per_m=0.10),
         "smart": RoleConfig(min_context=128_000, max_price_in_per_m=0.50),
-        "audio": RoleConfig(min_context=32_000),
     }
 
 
@@ -44,11 +43,10 @@ class LLMConfig(BaseModel):
 
     api_key: SecretStr = SecretStr("")
     # Explicit model override. Accepts an OpenRouter preset ("@preset/cheapest")
-    # or a plain model ID. Empty means "discover from the ZDR catalog".
+    # or a plain model ID. Empty (the default) means "discover from the catalog".
     model: str = ""
-    policy: Literal["zdr_strict", "zdr_dynamic", "non_zdr_fallback"] = "zdr_strict"
+    policy: Literal["zdr_strict", "non_zdr_fallback"] = "zdr_strict"
     monthly_budget_usd: float = 1.0
-    allow_non_zdr_fallback: bool = False
     base_url: str = "https://openrouter.ai/api/v1"
     app_url: str = "https://github.com/srmarin/statisbot"
     app_title: str = "statisbot"

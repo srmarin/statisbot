@@ -186,33 +186,52 @@ class MessageRepository:
             )
             return True
 
-    async def delete_user(self, chat_id: int, user_id: int) -> int:
-        """Hard delete everything belonging to a user, for /forget.
+    async def forget_user(self, chat_ids: Sequence[int], user_id: int) -> int:
+        """Hard delete a user across every chat, for /forget.
 
-        Deletes audit rows first, including rows written before ``user_id``
-        existed, which are matched through their message. Returns the number of
-        messages removed.
+        One transaction, so a crash cannot leave a user half-forgotten and
+        still counted in some group. Audit rows written before ``user_id``
+        existed are matched through their message. The users row is kept but
+        anonymised and marked as opted out, so future ingest refuses to store
+        the user again. Returns the number of messages removed.
         """
+        stamp = iso_utc(datetime.now(UTC))
+        deleted = 0
         async with self._db.transaction() as connection:
-            await connection.execute(
-                """
-                DELETE FROM message_edits
-                WHERE chat_id = ?
-                  AND (
-                    user_id = ?
-                    OR message_id IN (
-                        SELECT message_id FROM messages
-                        WHERE chat_id = ? AND user_id = ?
-                    )
-                  )
-                """,
-                (chat_id, user_id, chat_id, user_id),
-            )
-            cursor = await connection.execute(
-                "DELETE FROM messages WHERE chat_id = ? AND user_id = ?",
-                (chat_id, user_id),
-            )
-            return cursor.rowcount
+            for chat_id in chat_ids:
+                await connection.execute(
+                    """
+                    DELETE FROM message_edits
+                    WHERE chat_id = ?
+                      AND (
+                        user_id = ?
+                        OR message_id IN (
+                            SELECT message_id FROM messages
+                            WHERE chat_id = ? AND user_id = ?
+                        )
+                      )
+                    """,
+                    (chat_id, user_id, chat_id, user_id),
+                )
+                cursor = await connection.execute(
+                    "DELETE FROM messages WHERE chat_id = ? AND user_id = ?",
+                    (chat_id, user_id),
+                )
+                deleted += max(0, cursor.rowcount)
+                await connection.execute(
+                    """
+                    INSERT INTO users (
+                        chat_id, user_id, username, handle, opted_out, first_seen, last_seen
+                    ) VALUES (?, ?, '', NULL, 1, ?, ?)
+                    ON CONFLICT (chat_id, user_id) DO UPDATE SET
+                        username = excluded.username,
+                        handle = excluded.handle,
+                        opted_out = excluded.opted_out,
+                        last_seen = excluded.last_seen
+                    """,
+                    (chat_id, user_id, stamp, stamp),
+                )
+        return deleted
 
     async def purge_before(self, cutoff: date) -> tuple[int, int]:
         """Retention: delete messages and edit history older than ``cutoff``.

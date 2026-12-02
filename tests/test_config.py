@@ -16,7 +16,7 @@ def test_defaults() -> None:
     assert settings.app.tz == "Europe/Madrid"
     assert settings.app.retention_days == 365
     assert settings.llm.policy == "zdr_strict"
-    assert settings.llm.allow_non_zdr_fallback is False
+    assert settings.llm.model == ""
     assert settings.llm.roles["fast"].min_context == 16_000
 
 
@@ -85,11 +85,21 @@ def test_unknown_llm_role_is_rejected() -> None:
         Settings(llm={"roles": {"fats": {"min_context": 1000}}})
 
 
+def test_audio_role_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="unknown LLM roles"):
+        Settings(llm={"roles": {"audio": {"min_context": 1000}}})
+
+
+def test_zdr_dynamic_policy_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Settings(llm={"policy": "zdr_dynamic"})
+
+
 def test_partial_roles_are_completed_with_defaults() -> None:
     settings = Settings(llm={"roles": {"fast": {"min_context": 5000}}})
     assert settings.llm.roles["fast"].min_context == 5000
     assert settings.llm.roles["smart"].min_context == 128_000
-    assert settings.llm.roles["audio"].min_context == 32_000
+    assert set(settings.llm.roles) == {"fast", "smart"}
 
 
 @pytest.mark.parametrize(

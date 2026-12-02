@@ -138,16 +138,41 @@ class Database:
         row = await self.fetchone(sql, params)
         return None if row is None else row[0]
 
+    async def vacuum(self) -> None:
+        """Rebuild the file so deleted rows stop existing on disk.
+
+        ``secure_delete`` zeroes freed pages, but a plain delete still leaves the
+        old page image in the freelist. VACUUM rewrites the database without
+        those pages, and the WAL checkpoint removes any copies still in the
+        write-ahead log. Neither statement may run inside a transaction, so this
+        takes the writer lock directly instead of using :meth:`transaction`.
+        """
+        writer = self._require_writer()
+        async with self._write_lock:
+            await writer.commit()
+            await writer.execute("VACUUM")
+            await writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            await writer.commit()
+
     async def backup_to(self, destination: Path) -> None:
-        """Consistent online backup; safe while the bot keeps writing."""
+        """Consistent online backup; safe while the bot keeps writing.
+
+        The snapshot contains the same plaintext as the live database, so it is
+        written owner-only.
+        """
         destination.parent.mkdir(parents=True, exist_ok=True)
         writer = self._require_writer()
-        target = await aiosqlite.connect(destination)
-        try:
-            await writer.backup(target)
-            await target.commit()
-        finally:
-            await target.close()
+        async with self._write_lock:
+            try:
+                target = await aiosqlite.connect(destination)
+                try:
+                    await writer.backup(target)
+                    await target.commit()
+                finally:
+                    await target.close()
+            finally:
+                if await asyncio.to_thread(destination.exists):
+                    await asyncio.to_thread(destination.chmod, 0o600)
 
 
 async def _configure(connection: aiosqlite.Connection) -> None:
@@ -156,4 +181,7 @@ async def _configure(connection: aiosqlite.Connection) -> None:
     await connection.execute("PRAGMA synchronous = NORMAL")
     await connection.execute("PRAGMA foreign_keys = ON")
     await connection.execute("PRAGMA busy_timeout = 5000")
+    # Zero freed pages on delete. Without it, deleted text stays readable in
+    # the file until something else happens to reuse the page.
+    await connection.execute("PRAGMA secure_delete = ON")
     await connection.commit()

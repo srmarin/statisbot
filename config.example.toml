@@ -19,16 +19,16 @@ allowed_chat_ids = [-1001234567890]
 admin_user_ids = []
 
 [llm]
-# Model selection. With a preset, OpenRouter owns routing and the model list,
-# so nothing here goes stale. Leave empty to let statisbot pick the cheapest
-# strict-ZDR model from the live catalog.
-model = "@preset/cheapest"
-# zdr_strict routes only to Zero Data Retention endpoints. This is enforced per
-# request (`provider.zdr`) and additionally by filtering the endpoint catalog on
-# safety_retention == false.
+# Model selection. Empty means discovery: statisbot picks from the live catalog.
+model = ""
+# Opt-in only. With a preset, OpenRouter owns routing and the model list. The
+# preset must be created in the OpenRouter dashboard first.
+# model = "@preset/cheapest"
+# zdr_strict requires every active endpoint of a model to be Zero Data Retention
+# and safety-retention-free. Endpoints must be active and support the request
+# parameters; routing is sorted by price and capped by the role's max price.
 policy = "zdr_strict"
 monthly_budget_usd = 1.0
-allow_non_zdr_fallback = false
 base_url = "https://openrouter.ai/api/v1"
 timeout_seconds = 30.0
 # If a provider omits cost metadata and the model is not in the catalog, price
@@ -42,6 +42,3 @@ max_price_in_per_m = 0.10
 [llm.roles.smart]
 min_context = 128000
 max_price_in_per_m = 0.50
-
-[llm.roles.audio]
-min_context = 32000

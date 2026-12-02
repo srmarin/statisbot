@@ -16,6 +16,7 @@ from telegram.ext import ContextTypes
 from statisbot.domain.stats import summarize_day, summarize_range
 from statisbot.handlers.base import BaseHandler
 from statisbot.rendering.reports import day_report, week_report
+from statisbot.services.backups import prune_expired_backups
 
 logger = logging.getLogger(__name__)
 
@@ -84,11 +85,20 @@ class JobRunner(BaseHandler):
         days = self.app.settings.app.retention_days
         cutoff = self.app.clock.today() - timedelta(days=days)
         messages, edits = await self.app.messages.purge_before(cutoff)
-        if messages or edits:
+        # Rows are gone logically but still sit in free pages until the file is
+        # rebuilt. Backups older than the retention window go too, even if the
+        # 14-file rotation would have kept them.
+        await self.app.db.vacuum()
+        expired = prune_expired_backups(
+            self.app.settings.app.db_path.parent / "backups",
+            cutoff,
+        )
+        if messages or edits or expired:
             logger.info(
-                "retention: removed %s messages and %s edits older than %s",
+                "retention: removed %s messages, %s edits and %s expired backups older than %s",
                 messages,
                 edits,
+                expired,
                 cutoff,
             )
 

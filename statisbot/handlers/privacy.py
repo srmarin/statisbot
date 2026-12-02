@@ -10,7 +10,7 @@ from telegram.ext import ContextTypes
 
 from statisbot.handlers.base import BaseHandler
 from statisbot.rendering.reports import confirm_forget_text, forget_text, privacy_text
-from statisbot.services.ingest import display_name, handle_of
+from statisbot.services.backups import scrub_user_from_backups
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +19,13 @@ class PrivacyHandlers(BaseHandler):
     async def privacy(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if self.chat_id(update) is None:
             return
-        await self.reply(update, privacy_text(self.app.settings.app.retention_days))
+        await self.reply(
+            update,
+            privacy_text(
+                self.app.settings.app.retention_days,
+                self.app.settings.llm.policy,
+            ),
+        )
 
     async def forget(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if self.chat_id(update) is None:
@@ -53,14 +59,22 @@ class PrivacyHandlers(BaseHandler):
             await query.edit_message_text("Nada borrado. Aquí sigo. 👋")
             return
 
-        deleted = await self.app.messages.delete_user(chat_id, user.id)
-        await self.app.users.set_opted_out(
-            chat_id,
+        chat_ids = sorted(self.app.settings.telegram.allowed_chat_ids)
+        deleted = await self.app.messages.forget_user(chat_ids, user.id)
+        # Deleted rows still exist in freed pages and in backups until both are
+        # physically rewritten.
+        await self.app.db.vacuum()
+        scrubbed = await scrub_user_from_backups(
+            self.app.settings.app.db_path.parent / "backups",
+            chat_ids,
             user.id,
-            display_name(user),
-            handle_of(user),
-            opted_out=True,
         )
-        # Ids and a count: never the content.
-        logger.info("forget: chat=%s user=%s messages=%s", chat_id, user.id, deleted)
+        # Ids and counts: never the content.
+        logger.info(
+            "forget: user=%s chats=%s messages=%s backups=%s",
+            user.id,
+            chat_ids,
+            deleted,
+            scrubbed,
+        )
         await query.edit_message_text(forget_text(deleted), parse_mode=ParseMode.HTML)

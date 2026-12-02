@@ -1,0 +1,123 @@
+"""Migration safety: replaying a half-applied step must recover, not fail."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import aiosqlite
+import pytest
+
+from statisbot.db.migrations import (
+    LATEST_VERSION,
+    add_column_if_missing,
+    current_version,
+    drop_column_if_present,
+    migrate,
+    table_columns,
+)
+
+
+@pytest.fixture
+async def connection(tmp_path: Path) -> AsyncIterator[aiosqlite.Connection]:
+    conn = await aiosqlite.connect(tmp_path / "test.db")
+    try:
+        yield conn
+    finally:
+        await conn.close()
+
+
+async def test_fresh_database_reaches_latest(connection: aiosqlite.Connection) -> None:
+    assert await migrate(connection) == LATEST_VERSION
+    assert await current_version(connection) == LATEST_VERSION
+
+    catalog = await table_columns(connection, "model_catalog")
+    assert "audio_input" not in catalog
+    assert "max_completion_tokens" in catalog
+
+    jobs = await table_columns(connection, "job_runs")
+    assert {"state", "delivered_at"} <= jobs
+
+    usage = await table_columns(connection, "llm_usage")
+    assert {"status", "reserved_until"} <= usage
+
+
+async def test_half_applied_v3_recovers(connection: aiosqlite.Connection) -> None:
+    """A crash after ADD COLUMN but before the version bump used to be fatal."""
+    assert await migrate(connection, target=2) == 2
+    await connection.execute("ALTER TABLE message_edits ADD COLUMN user_id INTEGER")
+    await connection.commit()
+    assert await current_version(connection) == 2
+
+    assert await migrate(connection) == LATEST_VERSION
+    assert "local_date" in await table_columns(connection, "message_edits")
+
+
+async def test_half_applied_v4_recovers(connection: aiosqlite.Connection) -> None:
+    assert await migrate(connection, target=3) == 3
+    await connection.execute(
+        "ALTER TABLE model_catalog ADD COLUMN max_completion_tokens INTEGER NOT NULL DEFAULT 0"
+    )
+    await connection.execute(
+        "INSERT INTO model_catalog "
+        "(model_id, context_length, prompt_price, completion_price, strict_zdr, "
+        " audio_input, fetched_at) "
+        "VALUES ('stale/model', 1, 0, 0, 1, 0, '2026-06-01T00:00:00.000Z')"
+    )
+    await connection.commit()
+
+    assert await migrate(connection) == LATEST_VERSION
+    catalog = await table_columns(connection, "model_catalog")
+    assert "audio_input" not in catalog
+    assert "max_completion_tokens" in catalog
+    async with connection.execute("SELECT COUNT(*) FROM model_catalog") as cursor:
+        row = await cursor.fetchone()
+    assert row is not None
+    assert row[0] == 0
+
+
+async def test_add_column_if_missing_is_a_noop_for_existing_columns(
+    connection: aiosqlite.Connection,
+) -> None:
+    await migrate(connection)
+
+    assert await add_column_if_missing(connection, "messages", "user_id", "INTEGER") is False
+    assert await add_column_if_missing(connection, "messages", "scratch", "TEXT") is True
+    assert await add_column_if_missing(connection, "messages", "scratch", "TEXT") is False
+    assert "scratch" in await table_columns(connection, "messages")
+
+    assert await drop_column_if_present(connection, "messages", "scratch") is True
+    assert await drop_column_if_present(connection, "messages", "scratch") is False
+    assert "scratch" not in await table_columns(connection, "messages")
+
+
+async def test_newer_database_is_refused(connection: aiosqlite.Connection) -> None:
+    await connection.execute(f"PRAGMA user_version = {LATEST_VERSION + 1}")
+    await connection.commit()
+
+    with pytest.raises(RuntimeError, match="newer than this build"):
+        await migrate(connection)
+
+
+async def test_v3_backfill_fills_owner_and_date(connection: aiosqlite.Connection) -> None:
+    await migrate(connection, target=2)
+    await connection.execute(
+        "INSERT INTO messages "
+        "(chat_id, message_id, user_id, username, handle, ts_utc, local_date, local_hour, text) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (-100, 1, 7, "pablo", "pablo", "2026-06-01T10:00:00.000Z", "2026-06-01", 12, "hola"),
+    )
+    await connection.execute(
+        "INSERT INTO message_edits (chat_id, message_id, old_text, new_text, edited_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (-100, 1, "hola", "adios", "2026-06-01T11:00:00.000Z"),
+    )
+    await connection.commit()
+
+    assert await migrate(connection) == LATEST_VERSION
+
+    async with connection.execute("SELECT user_id, local_date FROM message_edits") as cursor:
+        row = await cursor.fetchone()
+    assert row is not None
+    assert row[0] == 7
+    assert row[1] == "2026-06-01"

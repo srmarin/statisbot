@@ -186,11 +186,20 @@ async def test_messages_without_text_are_skipped(db) -> None:
     assert client.calls == []
 
 
-async def test_provider_options_send_zdr(db) -> None:
+async def test_provider_options_send_zdr_and_a_price_cap(db) -> None:
     llm = gateway(db, FakeCatalog([]), FakeClient())
-    options = llm.provider_options()
-    assert options["provider"]["zdr"] is True
-    assert options["provider"]["data_collection"] == "deny"
+    provider = llm.provider_options(Role.FAST)["provider"]
+    assert provider["zdr"] is True
+    assert provider["data_collection"] == "deny"
+    assert provider["require_parameters"] is True
+    assert provider["sort"] == "price"
+    assert provider["max_price"] == {"prompt": 0.10, "completion": 0.10}
+
+
+async def test_provider_options_use_the_smart_role_cap(db) -> None:
+    llm = gateway(db, FakeCatalog([]), FakeClient())
+    provider = llm.provider_options(Role.SMART)["provider"]
+    assert provider["max_price"] == {"prompt": 0.50, "completion": 0.50}
 
 
 async def test_non_zdr_policy_drops_the_zdr_flag(db) -> None:
@@ -200,7 +209,10 @@ async def test_non_zdr_policy_drops_the_zdr_flag(db) -> None:
         FakeClient(),
         settings_override=settings(policy="non_zdr_fallback"),
     )
-    assert "zdr" not in llm.provider_options()["provider"]
+    provider = llm.provider_options(Role.FAST)["provider"]
+    assert "zdr" not in provider
+    assert "sort" not in provider
+    assert "max_price" not in provider
 
 
 async def test_repeated_failures_open_the_breaker(db) -> None:
@@ -233,20 +245,19 @@ async def test_preset_still_sends_zdr_options(db) -> None:
         FakeClient(),
         settings_override=settings(model="@preset/cheapest"),
     )
-    options = llm.provider_options()["provider"]
-    assert options["zdr"] is True
-    assert options["data_collection"] == "deny"
+    provider = llm.provider_options(Role.FAST)["provider"]
+    assert provider["zdr"] is True
+    assert provider["data_collection"] == "deny"
+    assert provider["sort"] == "price"
 
 
-async def test_audio_role_ignores_the_preset(db) -> None:
-    catalog = FakeCatalog(["audio/model"])
-    llm = gateway(
-        db,
-        catalog,
-        FakeClient(),
-        settings_override=settings(model="@preset/cheapest"),
-    )
-    assert await llm.candidates_for(Role.AUDIO) == ["audio/model"]
+async def test_candidates_request_the_completion_budget(db) -> None:
+    catalog = FakeCatalog(["cheap/model"])
+    llm = gateway(db, catalog, FakeClient(), settings_override=settings(chunk_size=10))
+
+    await llm.summarize(messages(2))
+
+    assert catalog.queries[0]["min_completion_tokens"] == 400
 
 
 async def test_budget_is_rechecked_between_calls(db) -> None:

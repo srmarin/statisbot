@@ -149,12 +149,26 @@ def window_report(stats: RangeStats, *, label: str, summary: str | None = None) 
     return "\n".join(lines)
 
 
-def privacy_text(retention_days: int) -> str:
+def privacy_text(retention_days: int, policy: str) -> str:
     if retention_days == 0:
         retention = "Los mensajes se borran automáticamente al terminar el día."
     else:
         retention = (
             f"Los mensajes se borran automáticamente a los {retention_days} días de antigüedad."
+        )
+    if policy == "non_zdr_fallback":
+        provider = (
+            "Los resúmenes con IA se generan con OpenRouter, que recibe el texto de "
+            "los mensajes de ese tramo. Intento usar solo endpoints con retención cero "
+            "(Zero Data Retention) y sin retención de seguridad, pero si no hay "
+            "ninguno disponible puedo usar un modelo sin esa garantía."
+        )
+    else:
+        provider = (
+            "Los resúmenes con IA se generan con OpenRouter, que recibe el texto de "
+            "los mensajes de ese tramo. Uso solo endpoints con retención cero (Zero "
+            "Data Retention) y sin retención de seguridad: no se almacenan ni se "
+            "entrenan con ellos."
         )
     return (
         "🔒 <b>Qué guardo y qué no</b>\n\n"
@@ -162,9 +176,7 @@ def privacy_text(retention_days: int) -> str:
         "quién habla, a qué hora y de qué, más el texto para los resúmenes.\n\n"
         f"{retention}\n"
         "No guardo tu número de teléfono ni tu foto de perfil.\n\n"
-        "Los resúmenes con IA se generan con OpenRouter, que recibe el texto de "
-        "los mensajes de ese tramo. Uso solo modelos con retención cero (Zero "
-        "Data Retention): no se almacenan ni se entrenan con ellos.\n\n"
+        f"{provider}\n\n"
         "Si quieres que borre todo lo tuyo, incluido el historial de ediciones, "
         "usa /forget."
     )
@@ -172,8 +184,9 @@ def privacy_text(retention_days: int) -> str:
 
 def forget_text(deleted: int) -> str:
     return (
-        f"🧹 He borrado {_messages(deleted)} tuyos de este chat.\n\n"
-        "A partir de ahora no guardaré nada de lo que escribas aquí."
+        f"🧹 He borrado {_messages(deleted)} tuyos de todos los chats donde estoy.\n\n"
+        "También los he borrado de las copias de seguridad.\n\n"
+        "A partir de ahora no guardaré nada de lo que escribas."
     )
 
 

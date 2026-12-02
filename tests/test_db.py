@@ -110,7 +110,7 @@ async def test_deleted_messages_disappear_from_queries(repo, db, make_message) -
     assert await repo.count(-100) == 1
 
 
-async def test_delete_user_removes_every_message(repo, make_message) -> None:
+async def test_forget_user_removes_every_message(repo, make_message) -> None:
     await repo.insert_many(
         [
             make_message(message_id=1, user_id=1),
@@ -118,7 +118,7 @@ async def test_delete_user_removes_every_message(repo, make_message) -> None:
             make_message(message_id=3, user_id=2),
         ]
     )
-    removed = await repo.delete_user(-100, 1)
+    removed = await repo.forget_user([-100], 1)
     assert removed == 2
     assert await repo.count(-100) == 1
 
@@ -129,10 +129,17 @@ async def test_forget_removes_edit_history(repo, db, make_message) -> None:
     await repo.apply_edit(-100, 1, "secreto editado", datetime(2026, 6, 1, 11, tzinfo=UTC))
     assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 1
 
-    await repo.delete_user(-100, 1)
+    await repo.forget_user([-100], 1)
 
     assert await db.scalar("SELECT COUNT(*) FROM messages") == 0
     assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 0
+
+    user = await db.fetchone(
+        "SELECT username, handle, opted_out FROM users WHERE chat_id = ? AND user_id = ?",
+        (-100, 1),
+    )
+    assert user is not None
+    assert (user["username"], user["handle"], user["opted_out"]) == ("", None, 1)
 
 
 async def test_forget_removes_legacy_edit_rows_without_owner(repo, db, make_message) -> None:
@@ -145,7 +152,7 @@ async def test_forget_removes_legacy_edit_rows_without_owner(repo, db, make_mess
         """,
         (-100, 1, "viejo", "nuevo", "2026-06-01T10:00:00.000Z"),
     )
-    await repo.delete_user(-100, 1)
+    await repo.forget_user([-100], 1)
     assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 0
 
 
