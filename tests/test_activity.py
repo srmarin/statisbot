@@ -9,6 +9,7 @@ from statisbot.config import Settings
 from statisbot.context import AppContext
 from statisbot.db.activity import ActivityRepository
 from statisbot.db.connection import Database
+from statisbot.db.privacy import PrivacyRepository
 from statisbot.db.repositories import MessageRepository, PrefsRepository
 from statisbot.domain.activity import Activity, response_bucket
 from statisbot.domain.time import ChatClock
@@ -260,3 +261,24 @@ async def test_forget_deletes_activity_and_rebuilds_other_rollups(
     assert 1 not in by_user
     assert by_user[2].messages == 1
     assert by_user[2].replies_given == 0
+
+
+async def test_privacy_changes_mark_the_rollup_dirty_for_crash_recovery(
+    db,
+    make_message,
+    tmp_path: Path,
+) -> None:
+    app = AppContext.build(settings(tmp_path), db=db)
+    await app.messages.insert_many([make_message(message_id=1, user_id=1)])
+
+    await PrivacyRepository(db).forget_user([CHAT_ID], 1, now=app.clock.now())
+
+    # The service rebuilds immediately, but a crash before that must leave a
+    # marker that startup can see.
+    assert (
+        await db.scalar("SELECT value FROM app_meta WHERE key = 'activity_rollup_version'") is None
+    )
+    await app.activity.ensure_ready(app.clock)
+    assert (
+        await db.scalar("SELECT value FROM app_meta WHERE key = 'activity_rollup_version'") == "1"
+    )

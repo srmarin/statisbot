@@ -14,6 +14,7 @@ from datetime import UTC, date, datetime, time
 
 import aiosqlite
 
+from statisbot.db.activity import ACTIVITY_ROLLUP_META
 from statisbot.db.connection import Database
 from statisbot.domain.ownership import (
     TABLES,
@@ -53,6 +54,13 @@ class PrivacyRepository:
                 counts[policy.name] = await _forget_table(
                     connection, policy, chat_ids, user_id, now
                 )
+            # The caller rebuilds the rollup after this transaction. Marking it
+            # dirty here means a crash before that rebuild is recovered on the
+            # next start, instead of leaving stale reply credits behind.
+            await connection.execute(
+                "DELETE FROM app_meta WHERE key = ?",
+                (ACTIVITY_ROLLUP_META,),
+            )
         return counts
 
     async def opt_out_progression(
@@ -77,6 +85,10 @@ class PrivacyRepository:
                 counts[policy.name] = await _forget_table(
                     connection, policy, [chat_id], user_id, now
                 )
+            await connection.execute(
+                "DELETE FROM app_meta WHERE key = ?",
+                (ACTIVITY_ROLLUP_META,),
+            )
         return counts
 
     async def retention(
