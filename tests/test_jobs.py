@@ -376,6 +376,17 @@ async def test_catch_up_on_monday_sends_last_weeks_report(db) -> None:
     assert await app.jobs.last_run(f"weekly:{CHAT_ID}") == MONDAY - timedelta(days=7)
 
 
+async def test_catch_up_on_tuesday_sends_the_week_that_ended_sunday(db) -> None:
+    tuesday = MONDAY + timedelta(days=1)
+    runner, app, context, _bot = build_runner(tuesday, db)
+
+    await runner.catch_up(context)
+
+    # Regression: week_start(yesterday) on Tuesday is the current Monday, not
+    # the Monday-Sunday week that actually ended two days ago.
+    assert await app.jobs.last_run(f"weekly:{CHAT_ID}") == MONDAY - timedelta(days=7)
+
+
 async def test_catch_up_on_wednesday_does_not_send_the_old_week(db) -> None:
     runner, _app, context, bot = build_runner(WEDNESDAY, db)
 

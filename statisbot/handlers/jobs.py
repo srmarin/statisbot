@@ -7,126 +7,61 @@ restart or a transient Telegram error cannot silently swallow the day's report.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
-from datetime import date, timedelta
 from pathlib import Path
 
 from telegram.ext import ContextTypes
 
+from statisbot.context import AppContext
 from statisbot.handlers.base import BaseHandler, BotSender
 from statisbot.services.backups import daily_backups
-from statisbot.services.reports import day_report_for, week_report_for
+from statisbot.services.reports import DailyReportTask, WeeklyReportTask
+from statisbot.services.scheduler import Scheduler, Sender
 
 logger = logging.getLogger(__name__)
 
-ReportBuilder = Callable[[int], Awaitable[str]]
 BACKUP_KEEP = 14
 
 
 class JobRunner(BaseHandler):
+    def __init__(self, app: AppContext) -> None:
+        super().__init__(app)
+        self._scheduler = Scheduler(
+            app.jobs,
+            sorted(app.settings.telegram.allowed_chat_ids),
+            app.clock,
+        )
+
+    def _sender(self, context: BotSender) -> Sender:
+        async def send(chat_id: int, text: str) -> None:
+            await self.say(context, chat_id, text)
+
+        return send
+
     async def daily(self, context: ContextTypes.DEFAULT_TYPE) -> None:
-        # The scheduler fires at 00:00:05, so the day that just ended is
-        # yesterday. Building "today" here lost the 23:59 minute.
-        day = self.app.clock.today() - timedelta(days=1)
-        await self._deliver(
-            context,
-            prefix="daily",
-            run_date=day,
-            build=self._day_builder(day),
+        await self._scheduler.run(
+            DailyReportTask(self.app.messages),
+            self._sender(context),
         )
 
     async def weekly(self, context: ContextTypes.DEFAULT_TYPE) -> None:
-        # Most recent Monday-Sunday week that is fully over.
-        start = self.app.clock.week_start(self.app.clock.today() - timedelta(days=1))
-        await self._deliver(
-            context,
-            prefix="weekly",
-            run_date=start,
-            build=self._week_builder(start),
+        await self._scheduler.run(
+            WeeklyReportTask(self.app.messages),
+            self._sender(context),
         )
 
     async def catch_up(self, context: BotSender) -> None:
-        """Deliver a report that was missed while the bot was down.
+        """Deliver reports missed while the bot was down.
 
-        Only the most recent period is retried: after a long outage sending
-        every missed day would flood the chat, and older reports are already
-        covered by the stats commands.
+        Each task owns its catch-up policy. Daily retries only yesterday;
+        weekly allows Monday and Tuesday, and computes the week that actually
+        ended rather than the current week's Monday.
         """
-        today = self.app.clock.today()
-        yesterday = today - timedelta(days=1)
-
-        try:
-            await self._deliver(
-                context,
-                prefix="daily",
-                run_date=yesterday,
-                build=self._day_builder(yesterday),
-            )
-        except Exception:
-            logger.exception("daily catch-up failed")
-
-        # The weekly window closes on Sunday night, so only Monday and Tuesday
-        # can still be within a useful retry window.
-        if today.weekday() > 1:
-            return
-
-        start = self.app.clock.week_start(yesterday)
-        try:
-            await self._deliver(
-                context,
-                prefix="weekly",
-                run_date=start,
-                build=self._week_builder(start),
-            )
-        except Exception:
-            logger.exception("weekly catch-up failed")
-
-    def _day_builder(self, day: date) -> ReportBuilder:
-        async def build(chat_id: int) -> str:
-            return await day_report_for(self.app.messages, chat_id, day)
-
-        return build
-
-    def _week_builder(self, start: date) -> ReportBuilder:
-        async def build(chat_id: int) -> str:
-            return await week_report_for(self.app.messages, chat_id, start)
-
-        return build
-
-    async def _deliver(
-        self,
-        context: BotSender,
-        *,
-        prefix: str,
-        run_date: date,
-        build: ReportBuilder,
-    ) -> None:
-        for chat_id in sorted(self.app.settings.telegram.allowed_chat_ids):
-            key = f"{prefix}:{chat_id}"
-            last = await self.app.jobs.last_run(key)
-            if last is not None and last >= run_date:
-                continue
-            if not await self.app.jobs.try_acquire(key, run_date, self.app.clock.now()):
-                continue
-
+        tasks = (DailyReportTask(self.app.messages), WeeklyReportTask(self.app.messages))
+        for task in tasks:
             try:
-                text = await build(chat_id)
-                await self.say(context, chat_id, text)
+                await self._scheduler.catch_up(task, self._sender(context))
             except Exception:
-                logger.exception("%s report failed for chat %s", prefix, chat_id)
-                try:
-                    await self.app.jobs.release(key, run_date)
-                except Exception:
-                    logger.exception("could not release %s claim for chat %s", prefix, chat_id)
-                continue
-
-            try:
-                await self.app.jobs.mark_done(key, run_date, self.app.clock.now())
-            except Exception:
-                # The message is already out. Leaving the claim is deliberate:
-                # a retry after a restart duplicates one report, while
-                # releasing it would silently mark an undelivered run as done.
-                logger.exception("%s report sent to chat %s but not marked done", prefix, chat_id)
+                logger.exception("%s catch-up failed", task.name)
 
     # -- maintenance -------------------------------------------------------
 
