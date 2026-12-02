@@ -1,0 +1,38 @@
+# Statisbot configuration. Copy to config.toml and adjust.
+#
+# Secrets do not belong here: put the bot token in .env as
+# STATISBOT_TELEGRAM__BOT_TOKEN. Environment variables override this file, so
+# containers can be configured without rebuilding the image.
+
+[app]
+tz = "Europe/Madrid"
+retention_days = 365
+db_path = "data/statisbot.db"
+log_level = "INFO"
+
+[telegram]
+# Only these chats are served. An empty set means "refuse everything", which is
+# the safe default: the bot must be explicitly enabled per group.
+allowed_chat_ids = [-1001190352220]
+admin_user_ids = []
+
+[llm]
+# zdr_strict routes only to Zero Data Retention endpoints. This is enforced per
+# request (`provider.zdr`) and additionally by filtering the endpoint catalog on
+# safety_retention == false.
+policy = "zdr_strict"
+monthly_budget_usd = 1.0
+allow_non_zdr_fallback = false
+base_url = "https://openrouter.ai/api/v1"
+timeout_seconds = 30.0
+
+[llm.roles.fast]
+min_context = 16000
+max_price_in_per_m = 0.10
+
+[llm.roles.smart]
+min_context = 128000
+max_price_in_per_m = 0.50
+
+[llm.roles.audio]
+min_context = 32000
