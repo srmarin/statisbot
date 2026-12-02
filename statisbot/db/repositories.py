@@ -388,15 +388,23 @@ class UserRepository:
 
 
 class JobRunRepository:
-    """Guarantees a scheduled job runs at most once per local day."""
+    """Tracks scheduled reports from claim to delivery.
+
+    A run is claimed before it is built and sent, then marked done only after
+    the message actually left Telegram. A claim that never turns into a delivery
+    (crash, restart) is reset at startup; a failed send is released immediately
+    so the next attempt can retry it.
+    """
 
     def __init__(self, db: Database) -> None:
         self._db = db
 
     async def try_acquire(self, job_name: str, run_date: date, now: datetime) -> bool:
+        """Claim a run. Returns False if it is already claimed or delivered."""
         rowcount = await self._db.execute(
             """
-            INSERT INTO job_runs (job_name, run_date, ran_at) VALUES (?, ?, ?)
+            INSERT INTO job_runs (job_name, run_date, ran_at, state)
+            VALUES (?, ?, ?, 'claimed')
             ON CONFLICT (job_name, run_date) DO NOTHING
             """,
             (
@@ -406,6 +414,20 @@ class JobRunRepository:
             ),
         )
         return rowcount > 0
+
+    async def mark_done(self, job_name: str, run_date: date, now: datetime) -> None:
+        """Record that the report was actually sent."""
+        await self._db.execute(
+            """
+            UPDATE job_runs SET state = 'done', delivered_at = ?
+            WHERE job_name = ? AND run_date = ?
+            """,
+            (
+                iso_utc(now),
+                job_name,
+                run_date.isoformat(),
+            ),
+        )
 
     async def release(self, job_name: str, run_date: date) -> None:
         """Undo a claim when the report could not be delivered.
@@ -417,9 +439,19 @@ class JobRunRepository:
             (job_name, run_date.isoformat()),
         )
 
+    async def reset_claims(self) -> int:
+        """Drop every stale claim. Returns how many were removed.
+
+        The bot is a single instance, so any ``claimed`` row at startup belongs
+        to a process that died before it could mark the run done. Leaving it
+        would make the report look in progress forever.
+        """
+        return await self._db.execute("DELETE FROM job_runs WHERE state = 'claimed'")
+
     async def last_run(self, job_name: str) -> date | None:
+        """Latest *delivered* run date, ignoring claims."""
         value = await self._db.scalar(
-            "SELECT MAX(run_date) FROM job_runs WHERE job_name = ?",
+            "SELECT MAX(run_date) FROM job_runs WHERE job_name = ? AND state = 'done'",
             (job_name,),
         )
         return None if value is None else date.fromisoformat(str(value))

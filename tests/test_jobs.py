@@ -1,11 +1,12 @@
-"""Maintenance jobs: retention and backup rotation."""
+"""Scheduled reports: delivery state, catch-up and maintenance jobs."""
 
 from __future__ import annotations
 
 import stat
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -14,6 +15,11 @@ from statisbot.context import AppContext
 from statisbot.handlers.jobs import JobRunner, rotate_backups
 
 CHAT_ID = -100
+MADRID = ZoneInfo("Europe/Madrid")
+
+# 2026-06-01 is a Monday.
+MONDAY = date(2026, 6, 1)
+WEDNESDAY = date(2026, 6, 3)
 
 
 def settings(retention_days: int = 30, db_path: Path | None = None) -> Settings:
@@ -24,6 +30,44 @@ def settings(retention_days: int = 30, db_path: Path | None = None) -> Settings:
         telegram={"bot_token": "123:abc", "allowed_chat_ids": {CHAT_ID}},
         app=app,
     )
+
+
+class FixedClock:
+    """ChatClock with a frozen date, so a test can sit on any weekday."""
+
+    def __init__(self, day: date) -> None:
+        self.day = day
+
+    def now(self) -> datetime:
+        return datetime.combine(self.day, time(0, 0, 5), tzinfo=MADRID).astimezone(UTC)
+
+    def today(self) -> date:
+        return self.day
+
+    def week_start(self, day: date) -> date:
+        return day - timedelta(days=day.weekday())
+
+
+class FakeBot:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.sent: list[tuple[int, str]] = []
+
+    async def send_message(self, chat_id: int, text: str, **kwargs: object) -> None:
+        if self.fail:
+            raise RuntimeError("telegram is down")
+        self.sent.append((chat_id, text))
+
+
+def local_instant(day: date, hour: int, minute: int, second: int = 0) -> datetime:
+    return datetime.combine(day, time(hour, minute, second), tzinfo=MADRID).astimezone(UTC)
+
+
+def build_runner(day: date, db, *, fail: bool = False):
+    app = AppContext.build(settings(), db=db)
+    app.clock = FixedClock(day)  # type: ignore[assignment]
+    bot = FakeBot(fail=fail)
+    return JobRunner(app), app, SimpleNamespace(bot=bot), bot
 
 
 async def test_retention_deletes_only_old_data(db, make_message) -> None:
@@ -102,3 +146,112 @@ async def test_retention_prunes_backups_older_than_the_window(db, tmp_path: Path
 
     remaining = sorted(path.name for path in backup_dir.glob("statisbot-*.db"))
     assert remaining == [f"statisbot-{recent.isoformat()}.db"]
+
+
+# -- delivery state ------------------------------------------------------
+
+
+async def test_last_run_only_counts_delivered_runs(db) -> None:
+    app = AppContext.build(settings(), db=db)
+    today = date(2026, 6, 1)
+    now = datetime(2026, 6, 1, 12, tzinfo=UTC)
+
+    assert await app.jobs.try_acquire("daily:1", today, now)
+    assert not await app.jobs.try_acquire("daily:1", today, now)
+    assert await app.jobs.last_run("daily:1") is None
+
+    await app.jobs.mark_done("daily:1", today, now)
+    assert await app.jobs.last_run("daily:1") == today
+
+
+async def test_reset_claims_drops_claimed_rows_only(db) -> None:
+    app = AppContext.build(settings(), db=db)
+    today = date(2026, 6, 1)
+    now = datetime(2026, 6, 1, 12, tzinfo=UTC)
+    await app.jobs.try_acquire("daily:claimed", today, now)
+    await app.jobs.try_acquire("daily:done", today, now)
+    await app.jobs.mark_done("daily:done", today, now)
+
+    assert await app.jobs.reset_claims() == 1
+    assert await app.jobs.last_run("daily:claimed") is None
+    assert await app.jobs.last_run("daily:done") == today
+
+
+# -- catch-up ------------------------------------------------------------
+
+
+async def test_catch_up_retries_a_claim_left_by_a_crash(db, make_message) -> None:
+    runner, app, context, bot = build_runner(WEDNESDAY, db)
+    yesterday = WEDNESDAY - timedelta(days=1)
+    await app.messages.insert_many(
+        [make_message(message_id=1, ts_utc=local_instant(yesterday, 12, 0))]
+    )
+
+    key = f"daily:{CHAT_ID}"
+    assert await app.jobs.try_acquire(key, yesterday, app.clock.now())
+    # Crash before mark_done; startup then clears the stale claim.
+    await app.jobs.reset_claims()
+
+    await runner.catch_up(context)
+
+    assert len(bot.sent) == 1
+    assert await app.jobs.last_run(key) == yesterday
+
+
+async def test_failed_send_releases_the_claim(db) -> None:
+    runner, app, context, bot = build_runner(WEDNESDAY, db, fail=True)
+
+    await runner.catch_up(context)
+
+    assert bot.sent == []
+    assert await app.jobs.last_run(f"daily:{CHAT_ID}") is None
+    assert await db.scalar("SELECT COUNT(*) FROM job_runs") == 0
+
+
+async def test_catch_up_sends_yesterday_exactly_once(db, make_message) -> None:
+    runner, app, context, bot = build_runner(WEDNESDAY, db)
+
+    await runner.catch_up(context)
+    await runner.catch_up(context)
+
+    assert len(bot.sent) == 1
+    assert bot.sent[0][0] == CHAT_ID
+    assert await app.jobs.last_run(f"daily:{CHAT_ID}") == WEDNESDAY - timedelta(days=1)
+
+
+async def test_catch_up_on_monday_sends_last_weeks_report(db) -> None:
+    runner, app, context, bot = build_runner(MONDAY, db)
+
+    await runner.catch_up(context)
+    await runner.catch_up(context)
+
+    # One daily (Sunday) and one weekly (the Monday-Sunday week before it).
+    assert len(bot.sent) == 2
+    assert await app.jobs.last_run(f"weekly:{CHAT_ID}") == MONDAY - timedelta(days=7)
+
+
+async def test_catch_up_on_wednesday_does_not_send_the_old_week(db) -> None:
+    runner, _app, context, bot = build_runner(WEDNESDAY, db)
+
+    await runner.catch_up(context)
+
+    assert len(bot.sent) == 1
+    assert await db.scalar("SELECT COUNT(*) FROM job_runs WHERE job_name LIKE 'weekly:%'") == 0
+
+
+async def test_daily_report_includes_the_last_minute_of_the_day(db, make_message) -> None:
+    # 23:59:30 local. The bot wakes at 00:00:05 the next day and must still
+    # count it in the previous day's report.
+    runner, app, context, bot = build_runner(WEDNESDAY, db)
+    tuesday = WEDNESDAY - timedelta(days=1)
+    await app.messages.insert_many(
+        [make_message(message_id=1, ts_utc=local_instant(tuesday, 23, 59, 30))]
+    )
+
+    await runner.catch_up(context)
+
+    assert len(bot.sent) == 1
+    text = bot.sent[0][1]
+    assert "1 mensaje" in text
+    assert "Hoy no ha hablado" not in text
+    assert await app.jobs.last_run(f"daily:{CHAT_ID}") == tuesday

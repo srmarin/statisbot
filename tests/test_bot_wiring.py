@@ -46,10 +46,30 @@ def test_scheduled_jobs_are_registered() -> None:
     jobs = {job.name: job for job in application.job_queue.jobs()}
     assert set(jobs) == {"daily_digest", "weekly_digest", "catalog", "retention", "backup"}
 
-    # PTB/APScheduler use 0 = Sunday. Asserting the trigger, not just the name,
-    # is what catches a wrong day.
-    assert "day_of_week='sun'" in str(jobs["weekly_digest"].trigger)
-    assert "mon" in str(jobs["daily_digest"].trigger)
+    # PTB/APScheduler map 0 to Sunday, so the weekly job must use 1 (Monday):
+    # it fires at 00:00:05 on Monday for the Monday-Sunday week that just ended.
+    weekly = str(jobs["weekly_digest"].trigger)
+    assert "day_of_week='mon'" in weekly
+    assert "hour='0'" in weekly
+    assert "minute='0'" in weekly
+    assert "second='5'" in weekly
+
+    # Five seconds past midnight, so the previous day ends at 23:59:59.
+    daily = str(jobs["daily_digest"].trigger)
+    assert "hour='0'" in daily
+    assert "minute='0'" in daily
+    assert "second='5'" in daily
+
+
+def test_updates_are_processed_concurrently() -> None:
+    application = build_application(settings())
+    assert application.concurrent_updates == 8
+
+
+def test_lifecycle_hook_can_reach_the_handlers() -> None:
+    application = build_application(settings())
+    assert application.bot_data["handlers"].jobs is not None
+    assert application.bot_data["context"] is not None
 
 
 def test_service_messages_are_not_ingested() -> None:

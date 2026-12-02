@@ -51,8 +51,15 @@ class LLMConfig(BaseModel):
     app_url: str = "https://github.com/srmarin/statisbot"
     app_title: str = "statisbot"
     timeout_seconds: float = 30.0
+    # Upper bound for one whole summary, including every map-reduce call. The
+    # per-call timeout is the HTTP timeout; this is what stops a report from
+    # hanging for minutes.
+    summary_deadline_seconds: float = 90.0
     max_messages_per_summary: int = 600
     chunk_size: int = 40
+    # Discovery returns every model that matches the role's floors; the gateway
+    # only tries this many before giving up.
+    max_candidates: int = 5
     min_uptime: float = 90.0
     # Used only when the provider omits cost metadata and the model is absent
     # from the catalog. Failing open would let spend run unbounded, so an
@@ -67,7 +74,7 @@ class LLMConfig(BaseModel):
             raise ValueError("must not be negative")
         return value
 
-    @field_validator("chunk_size", "max_messages_per_summary")
+    @field_validator("chunk_size", "max_messages_per_summary", "max_candidates")
     @classmethod
     def _positive_count(cls, value: int) -> int:
         if value < 1:
@@ -86,6 +93,13 @@ class LLMConfig(BaseModel):
     def _positive_timeout(cls, value: float) -> float:
         if value <= 0:
             raise ValueError("timeout_seconds must be positive")
+        return value
+
+    @field_validator("summary_deadline_seconds")
+    @classmethod
+    def _positive_deadline(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("summary_deadline_seconds must be positive")
         return value
 
     @field_validator("roles")

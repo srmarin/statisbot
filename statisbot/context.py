@@ -96,6 +96,11 @@ class AppContext:
         if self._started:
             return
         await self.db.connect()
+        # Single-instance bot: a claim left behind belongs to a process that
+        # died before it could deliver, so it is stale by definition.
+        reset = await self.jobs.reset_claims()
+        if reset:
+            logger.info("released %s stale job claims", reset)
         if self.catalog is not None:
             # Not awaited: OpenRouter being slow must not delay polling. The
             # daily job also refreshes, so a failure here is recoverable.

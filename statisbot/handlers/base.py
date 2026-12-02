@@ -9,10 +9,10 @@ improvement.
 from __future__ import annotations
 
 import logging
+from typing import Protocol
 
-from telegram import LinkPreviewOptions, Update
+from telegram import Bot, LinkPreviewOptions, Update
 from telegram.constants import ParseMode
-from telegram.ext import ContextTypes
 
 from statisbot.context import AppContext
 from statisbot.rendering.format import split_message
@@ -20,6 +20,18 @@ from statisbot.rendering.format import split_message
 logger = logging.getLogger(__name__)
 
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
+
+
+class BotSender(Protocol):
+    """Anything that can send: a PTB context or the application itself.
+
+    Scheduled jobs receive a ``CallbackContext``; the startup catch-up only has
+    the ``Application``. Both expose ``bot``, and a protocol keeps the delivery
+    code independent of which one it was called with.
+    """
+
+    @property
+    def bot(self) -> Bot: ...
 
 
 class BaseHandler:
@@ -57,7 +69,7 @@ class BaseHandler:
 
     async def say(
         self,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: BotSender,
         chat_id: int,
         text: str,
     ) -> None:

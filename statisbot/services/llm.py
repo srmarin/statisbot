@@ -15,6 +15,7 @@ matters operationally:
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import math
@@ -41,6 +42,10 @@ class Role(StrEnum):
 MAX_TEXT_CHARS = 500
 FAILURE_THRESHOLD = 3
 COOLDOWN = timedelta(minutes=5)
+# Finish reasons that mean the provider did not produce the text we asked for.
+# Counting them as a failure makes the gateway fail over instead of returning an
+# empty paragraph (or a tool-call payload) as if it were a summary.
+UNUSABLE_FINISH_REASONS = frozenset({"tool_calls", "content_filter"})
 
 FINAL_SYSTEM = (
     "Eres el cronista de un grupo de amigos en Telegram. Resumes conversaciones "
@@ -67,6 +72,9 @@ class Completion:
     # hides the underlying model.
     model: str | None = None
     cost: float | None = None
+    # "stop" for a normal answer; "tool_calls" or "content_filter" mean the text
+    # is missing or truncated, so the gateway treats it as a failed attempt.
+    finish_reason: str | None = None
 
 
 class ChatClient(Protocol):
@@ -80,6 +88,10 @@ class ChatClient(Protocol):
         max_tokens: int,
         extra_body: dict[str, Any],
     ) -> Completion: ...
+
+
+class UnusableCompletion(RuntimeError):
+    """The provider answered, but not with text a summary can use."""
 
 
 class OpenRouterClient:
@@ -147,6 +159,7 @@ class OpenRouterClient:
             completion_tokens=int(usage.completion_tokens) if usage else 0,
             model=response.model,
             cost=_usage_cost(usage),
+            finish_reason=choice.finish_reason,
         )
 
     async def aclose(self) -> None:
@@ -187,6 +200,27 @@ class LLMGateway:
         messages: Sequence[Message],
         *,
         chat_id: int | None = None,
+    ) -> str | None:
+        # The deadline covers the whole flow: a map-reduce run makes several
+        # calls, and any one of them can be slow. Exceeding it costs only the
+        # paragraph; the caller still renders the statistics report.
+        deadline = self._settings.llm.summary_deadline_seconds
+        try:
+            async with asyncio.timeout(deadline):
+                return await self._summarize(messages, chat_id=chat_id)
+        except TimeoutError:
+            logger.warning(
+                "summary for chat %s exceeded its %.1fs deadline; skipping the LLM paragraph",
+                chat_id,
+                deadline,
+            )
+            return None
+
+    async def _summarize(
+        self,
+        messages: Sequence[Message],
+        *,
+        chat_id: int | None,
     ) -> str | None:
         usable = [message for message in messages if message.text]
         if not usable:
@@ -276,7 +310,10 @@ class LLMGateway:
             logger.warning("monthly LLM budget exhausted; refusing further calls")
             return None
 
-        for model in await self.candidates_for(role, min_completion_tokens=max_tokens):
+        candidates = (await self.candidates_for(role, min_completion_tokens=max_tokens))[
+            : self._settings.llm.max_candidates
+        ]
+        for model in candidates:
             if self._is_blocked(model):
                 continue
             try:
@@ -292,10 +329,23 @@ class LLMGateway:
                 self._register_failure(model, exc)
                 continue
 
+            # A provider can answer with a 200 and still have produced nothing
+            # usable. Treat that as a failed attempt, so the next candidate gets
+            # a chance instead of the caller receiving an empty paragraph.
+            if not result.text.strip():
+                self._register_failure(model, UnusableCompletion("empty response"))
+                continue
+            if result.finish_reason in UNUSABLE_FINISH_REASONS:
+                self._register_failure(
+                    model,
+                    UnusableCompletion(f"finish_reason={result.finish_reason}"),
+                )
+                continue
+
             self._failures.pop(model, None)
             self._blocked_until.pop(model, None)
             await self._record_usage(model, role, chat_id, result)
-            return result.text or None
+            return result.text
 
         logger.warning("no model available for role %s", role)
         return None

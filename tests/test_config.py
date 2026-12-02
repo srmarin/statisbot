@@ -17,6 +17,8 @@ def test_defaults() -> None:
     assert settings.app.retention_days == 365
     assert settings.llm.policy == "zdr_strict"
     assert settings.llm.model == ""
+    assert settings.llm.max_candidates == 5
+    assert settings.llm.summary_deadline_seconds == 90.0
     assert settings.llm.roles["fast"].min_context == 16_000
 
 
@@ -111,6 +113,9 @@ def test_partial_roles_are_completed_with_defaults() -> None:
         {"min_uptime": 101},
         {"min_uptime": -1},
         {"timeout_seconds": 0},
+        {"max_candidates": 0},
+        {"summary_deadline_seconds": 0},
+        {"summary_deadline_seconds": -1.5},
         {"unknown_cost_price_per_m": -0.01},
     ],
 )

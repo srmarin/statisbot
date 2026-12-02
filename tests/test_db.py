@@ -234,7 +234,10 @@ async def test_job_runs_are_idempotent_per_day(db) -> None:
 
     assert await jobs.try_acquire("daily_report", day, now) is True
     assert await jobs.try_acquire("daily_report", day, now) is False
+    await jobs.mark_done("daily_report", day, now)
+
     assert await jobs.try_acquire("daily_report", date(2026, 6, 2), now) is True
+    await jobs.mark_done("daily_report", date(2026, 6, 2), now)
     assert await jobs.last_run("daily_report") == date(2026, 6, 2)
 
 

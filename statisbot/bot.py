@@ -53,6 +53,13 @@ ERROR_TEXT = (
 async def _post_init(application: TelegramApp) -> None:
     context: AppContext = application.bot_data["context"]
     await context.start()
+    handlers: Handlers = application.bot_data["handlers"]
+    try:
+        # A report missed while the bot was down is more important than a
+        # perfect startup, but a Telegram error here must not stop polling.
+        await handlers.jobs.catch_up(application)
+    except Exception:
+        logger.exception("catch-up delivery failed; continuing to poll")
     logger.info(
         "ready: tz=%s db=%s llm=%s",
         context.settings.app.tz,
@@ -110,12 +117,16 @@ def _schedule_jobs(application: TelegramApp, settings: Settings, runner: Handler
         return
 
     tz = ZoneInfo(settings.app.tz)
-    queue.run_daily(runner.jobs.daily, time=dt_time(23, 59, tzinfo=tz), name="daily_digest")
+    # Five seconds past midnight: the previous day is over, including 23:59.
+    queue.run_daily(runner.jobs.daily, time=dt_time(0, 0, 5, tzinfo=tz), name="daily_digest")
     queue.run_daily(
         runner.jobs.weekly,
-        time=dt_time(23, 59, tzinfo=tz),
-        # PTB counts days as 0 = Sunday ... 6 = Saturday.
-        days=(0,),
+        time=dt_time(0, 0, 5, tzinfo=tz),
+        # PTB counts days as 0 = Sunday ... 6 = Saturday, so 1 = Monday. At
+        # 00:00:05 on Monday the Monday-Sunday week is fully over, including
+        # the last minute of Sunday. days=(0,) would fire on Sunday morning,
+        # before most of the week it is supposed to report has happened.
+        days=(1,),
         name="weekly_digest",
     )
 
@@ -140,13 +151,17 @@ def build_application(settings: Settings) -> TelegramApp:
         ApplicationBuilder()
         .token(token)
         .defaults(Defaults(tzinfo=ZoneInfo(settings.app.tz)))
+        # A long /resumen must not hold up ingest or a command.
+        .concurrent_updates(8)
         .post_init(_post_init)
         .post_shutdown(_post_shutdown)
         .build()
     )
 
-    # Only the lifecycle hooks need the container; handlers already own theirs.
+    # The lifecycle hook needs the container and the job runner (for catch-up);
+    # handlers already own their dependencies.
     application.bot_data["context"] = context
+    application.bot_data["handlers"] = handlers
     _register_handlers(application, handlers)
     application.add_error_handler(on_error)
     _schedule_jobs(application, settings, handlers)

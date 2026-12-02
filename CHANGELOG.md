@@ -14,7 +14,9 @@ puras y tests.
 - Los mensajes de servicio (altas, fijados, cambios de título) ya no cuentan
   como conversación ni como multimedia.
 - Los teclados inline funcionan: `allowed_updates` incluye `callback_query`.
-- El informe semanal se envía el domingo (PTB usa 0 = domingo).
+- El informe diario se envía a las 00:00:05 y cubre el día completo que acaba
+  de terminar; el semanal se envía el lunes a las 00:00:05 y cubre la semana
+  anterior completa (lunes a domingo).
 - Resúmenes con OpenRouter en modo ZDR estricto, presupuesto mensual, catálogo
   de modelos descubierto en tiempo de ejecución y contabilidad exacta por
   `usage.cost`. Si falta el coste, se estima con un techo configurable en vez de

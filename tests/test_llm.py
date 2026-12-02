@@ -5,6 +5,8 @@ No network: the provider is a fake that records calls and can fail on demand.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from datetime import UTC, date, datetime
 
 import pytest
@@ -39,23 +41,37 @@ class FakeClient:
         reply: str = "resumen",
         cost: float | None = None,
         served_model: str | None = None,
+        finish_reason: str | None = None,
+        delay: float = 0.0,
+        script: dict[str, Completion] | None = None,
     ) -> None:
         self.failing = failing or set()
         self.reply = reply
         self.cost = cost
         self.served_model = served_model
+        self.finish_reason = finish_reason
+        self.delay = delay
+        # Per-model canned answers, for tests that need different results from
+        # different candidates.
+        self.script = script or {}
         self.calls: list[str] = []
 
     async def complete(self, *, model: str, **kwargs) -> Completion:
         self.calls.append(model)
         if model in self.failing:
             raise RuntimeError("provider exploded")
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        scripted = self.script.get(model)
+        if scripted is not None:
+            return scripted
         return Completion(
             text=self.reply,
             prompt_tokens=1_000,
             completion_tokens=100,
             model=self.served_model,
             cost=self.cost,
+            finish_reason=self.finish_reason,
         )
 
 
@@ -305,3 +321,80 @@ async def test_missing_cost_metadata_is_estimated_not_free(db) -> None:
     assert row is not None
     # 1_000 prompt + 100 completion tokens at $1000/M.
     assert row["cost_usd"] == pytest.approx(1_100 * 1_000 / 1_000_000)
+
+
+async def test_empty_completion_fails_over_to_the_next_model(db) -> None:
+    catalog = FakeCatalog(["empty/model", "working/model"])
+    client = FakeClient(script={"empty/model": Completion(text="   ")})
+    llm = gateway(db, catalog, client)
+
+    assert await llm.summarize(messages(2)) == "resumen"
+    assert client.calls == ["empty/model", "working/model"]
+
+    row = await db.fetchone("SELECT model FROM llm_usage")
+    assert row is not None
+    assert row["model"] == "working/model"
+
+
+async def test_tool_call_completion_fails_over(db) -> None:
+    catalog = FakeCatalog(["tools/model", "working/model"])
+    client = FakeClient(script={"tools/model": Completion(text="", finish_reason="tool_calls")})
+    llm = gateway(db, catalog, client)
+
+    assert await llm.summarize(messages(2)) == "resumen"
+    assert client.calls == ["tools/model", "working/model"]
+
+
+async def test_content_filtered_completion_fails_over(db) -> None:
+    catalog = FakeCatalog(["filtered/model", "working/model"])
+    client = FakeClient(
+        script={"filtered/model": Completion(text="recortado", finish_reason="content_filter")}
+    )
+    llm = gateway(db, catalog, client)
+
+    assert await llm.summarize(messages(2)) == "resumen"
+    assert client.calls == ["filtered/model", "working/model"]
+
+
+async def test_repeated_empty_completions_open_the_breaker(db) -> None:
+    catalog = FakeCatalog(["empty/model"])
+    client = FakeClient(script={"empty/model": Completion(text="")})
+    llm = gateway(db, catalog, client)
+
+    for _ in range(3):
+        assert await llm.summarize(messages(2)) is None
+
+    calls_before = len(client.calls)
+    assert await llm.summarize(messages(2)) is None
+    assert len(client.calls) == calls_before
+
+
+async def test_candidate_list_is_capped(db) -> None:
+    models = [f"model/{index}" for index in range(10)]
+    client = FakeClient(failing=set(models))
+    llm = gateway(
+        db,
+        FakeCatalog(models),
+        client,
+        settings_override=settings(max_candidates=2),
+    )
+
+    assert await llm.summarize(messages(2)) is None
+    assert client.calls == models[:2]
+
+
+async def test_summary_deadline_returns_none_promptly(db) -> None:
+    client = FakeClient(delay=5.0)
+    llm = gateway(
+        db,
+        FakeCatalog(["slow/model"]),
+        client,
+        settings_override=settings(summary_deadline_seconds=0.05),
+    )
+
+    started = time.monotonic()
+    assert await llm.summarize(messages(2), chat_id=-100) is None
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 1.0  # the 5s call was cut short, not awaited
+    assert await db.fetchone("SELECT * FROM llm_usage") is None

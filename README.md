@@ -24,8 +24,8 @@ Scheduled work, all in the configured timezone:
 
 | Time | Job |
 |---|---|
-| 23:59 daily | daily report |
-| 23:59 Sunday | weekly report |
+| 00:00:05 daily | daily report for the completed day |
+| 00:00:05 Monday | weekly report for the completed Monday–Sunday week |
 | 04:10 | refresh the OpenRouter model catalog |
 | 04:20 | delete data older than `retention_days` |
 | 04:30 | database backup, keeping the last 14 |
@@ -89,7 +89,7 @@ STATISBOT_LLM__API_KEY=sk-or-v1-...
 
 Priority is environment, then `.env`, then `config.toml`, then defaults.
 Invalid configuration (unknown timezone, unknown role, `chunk_size = 0`,
-`min_uptime = 101`) fails at startup rather than at 23:59.
+`min_uptime = 101`) fails at startup rather than at report time.
 
 `allowed_chat_ids` starts empty on purpose: adding the bot to a group must not
 start archiving it. `admin_user_ids` gates `/estado`.
@@ -167,4 +167,4 @@ working snapshot.
 - duplicate delivery, edit audit, `/forget` deleting that audit, retention;
 - HTML escaping of display names;
 - provider failover, circuit breaking, budget refusal, chunked map-reduce;
-- the weekly job actually firing on Sunday, asserted on the APScheduler trigger.
+- the weekly job actually firing on Monday, asserted on the APScheduler trigger.
