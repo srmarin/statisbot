@@ -347,6 +347,15 @@ async def schema_problems(db: Database) -> list[str]:
                         "as an owner or reference column"
                     )
 
+        for column in (*policy.owner_columns, *policy.reference_columns):
+            if column not in columns:
+                problems.append(
+                    f"{name}.{column} is registered as a user column but does not exist"
+                )
+        if policy.chat_column is not None and policy.chat_column not in columns:
+            problems.append(
+                f"{name}.{policy.chat_column} is registered as a chat column but does not exist"
+            )
         if policy.date_column is not None and policy.date_column not in columns:
             problems.append(
                 f"{name}.{policy.date_column} is registered as a date column but does not exist"
