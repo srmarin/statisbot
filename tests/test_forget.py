@@ -138,6 +138,29 @@ async def test_forget_scrubs_every_backup(tmp_path: Path, make_message) -> None:
     assert stat.S_IMODE(backup.stat().st_mode) == 0o600
 
 
+async def test_forget_scrubs_pre_migration_snapshots(tmp_path: Path, make_message) -> None:
+    path = tmp_path / "live.db"
+    backup_dir = tmp_path / "backups"
+    database = Database(path, readers=1)
+    await database.connect()
+    try:
+        repo = MessageRepository(database)
+        await repo.insert_many([make_message(message_id=1, user_id=1, text=SECRET)])
+
+        # A pre-migration copy is a full database snapshot too: /forget must
+        # reach it even though the daily rotation ignores it.
+        safety = backup_dir / "statisbot-pre-v3-20260101T000000Z.db"
+        await database.backup_to(safety)
+        assert SECRET.encode() in _db_bytes(safety)
+
+        scrub = await scrub_user_from_backups(backup_dir, [CHAT_ID], 1)
+        assert (scrub.scrubbed, scrub.failed) == (1, 0)
+    finally:
+        await database.close()
+
+    assert SECRET.encode() not in _db_bytes(safety)
+
+
 async def test_scrub_skips_a_corrupt_backup(tmp_path: Path) -> None:
     backup_dir = tmp_path / "backups"
     backup_dir.mkdir()

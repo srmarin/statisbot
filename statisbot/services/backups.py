@@ -22,7 +22,15 @@ from statisbot.db.migrations import table_columns
 
 logger = logging.getLogger(__name__)
 
-_BACKUP_NAME = re.compile(r"^statisbot-(\d{4}-\d{2}-\d{2})\.db$")
+# Two families of snapshots live in the same directory and must not be
+# confused. Daily backups rotate by date; pre-migration backups are safety
+# copies named after the schema version they protect and are pruned separately.
+_DAILY_BACKUP = re.compile(r"^statisbot-(\d{4}-\d{2}-\d{2})\.db$")
+_PRE_MIGRATION_BACKUP = re.compile(
+    r"^statisbot-pre-v(?P<version>\d+)-(?P<stamp>\d{8}T\d{6}Z)(?:-\d+)?\.db$"
+)
+
+PRE_MIGRATION_KEEP_PER_VERSION = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,7 +59,7 @@ async def scrub_user_from_backups(
     """
     scrubbed = 0
     failed: list[Path] = []
-    for path in await asyncio.to_thread(_backup_files, directory):
+    for path in await asyncio.to_thread(snapshot_files, directory):
         try:
             await _scrub_one(path, chat_ids, user_id)
         except Exception:
@@ -126,22 +134,42 @@ async def _scrub_one(path: Path, chat_ids: Sequence[int], user_id: int) -> None:
     await asyncio.to_thread(path.chmod, 0o600)
 
 
-def _backup_files(directory: Path) -> list[Path]:
+def daily_backups(directory: Path) -> list[Path]:
+    """Rotating ``statisbot-YYYY-MM-DD.db`` snapshots, oldest first."""
     if not directory.is_dir():
         return []
-    # The glob ends in ".db", so an interrupted atomic backup
+    # The pattern ends in ".db", so an interrupted atomic backup
     # (statisbot-YYYY-MM-DD.db.tmp) is never picked up as a snapshot.
-    return sorted(directory.glob("statisbot-*.db"))
+    return sorted(
+        path for path in directory.glob("statisbot-*.db") if _DAILY_BACKUP.fullmatch(path.name)
+    )
+
+
+def pre_migration_backups(directory: Path) -> list[Path]:
+    """``statisbot-pre-vN-*.db`` safety copies, oldest first."""
+    if not directory.is_dir():
+        return []
+    return sorted(
+        path
+        for path in directory.glob("statisbot-pre-v*.db")
+        if _PRE_MIGRATION_BACKUP.fullmatch(path.name)
+    )
+
+
+def snapshot_files(directory: Path) -> list[Path]:
+    """Every snapshot /forget must scrub, regardless of family."""
+    return sorted([*daily_backups(directory), *pre_migration_backups(directory)])
 
 
 def prune_expired_backups(directory: Path, cutoff: date) -> int:
-    """Delete ``statisbot-YYYY-MM-DD.db`` files dated strictly before ``cutoff``."""
-    if not directory.is_dir():
-        return 0
+    """Delete daily backups dated strictly before ``cutoff``.
 
+    Pre-migration copies are deliberately excluded: they are not daily
+    snapshots and their names do not carry a calendar date.
+    """
     removed = 0
-    for path in directory.glob("statisbot-*.db"):
-        match = _BACKUP_NAME.fullmatch(path.name)
+    for path in daily_backups(directory):
+        match = _DAILY_BACKUP.fullmatch(path.name)
         if match is None:
             continue
         try:
@@ -149,6 +177,41 @@ def prune_expired_backups(directory: Path, cutoff: date) -> int:
         except ValueError:
             continue
         if written < cutoff:
+            path.unlink(missing_ok=True)
+            removed += 1
+    return removed
+
+
+def prune_pre_migration_backups(
+    directory: Path,
+    keep_per_version: int = PRE_MIGRATION_KEEP_PER_VERSION,
+) -> int:
+    """Keep only the newest ``keep_per_version`` copies for each schema version.
+
+    A pre-migration snapshot exists to rescue an upgrade that went wrong. Once
+    several upgrades have succeeded, older copies of the same version are just
+    extra plaintext. Grouping by version means a fresh upgrade never prunes the
+    safety copy of a different version.
+    """
+    if keep_per_version < 1:
+        raise ValueError("keep_per_version must be at least 1")
+
+    grouped: dict[int, list[tuple[str, float, Path]]] = {}
+    for path in pre_migration_backups(directory):
+        match = _PRE_MIGRATION_BACKUP.fullmatch(path.name)
+        if match is None:
+            continue
+        version = int(match.group("version"))
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        grouped.setdefault(version, []).append((match.group("stamp"), mtime, path))
+
+    removed = 0
+    for entries in grouped.values():
+        entries.sort(key=lambda entry: (entry[0], entry[1]))
+        for _, _, path in entries[:-keep_per_version]:
             path.unlink(missing_ok=True)
             removed += 1
     return removed

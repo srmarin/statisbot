@@ -14,7 +14,11 @@ from pathlib import Path
 from telegram.ext import ContextTypes
 
 from statisbot.handlers.base import BaseHandler, BotSender
-from statisbot.services.backups import prune_expired_backups
+from statisbot.services.backups import (
+    daily_backups,
+    prune_expired_backups,
+    prune_pre_migration_backups,
+)
 from statisbot.services.reports import day_report_for, week_report_for
 
 logger = logging.getLogger(__name__)
@@ -170,20 +174,24 @@ class JobRunner(BaseHandler):
             logger.warning(
                 "retention: VACUUM failed; deleted rows may remain in free pages until the next run"
             )
-        expired = prune_expired_backups(
-            self.app.settings.app.db_path.parent / "backups",
-            message_cutoff,
-        )
-        if messages or edits or users or usage or runs or expired:
+        backup_dir = self.app.settings.app.db_path.parent / "backups"
+        expired = prune_expired_backups(backup_dir, message_cutoff)
+        # Pre-migration copies are not daily snapshots. Keep a couple per schema
+        # version as an upgrade escape hatch, but do not let them accumulate
+        # forever: each one is a full plaintext copy of the database.
+        pre_migration = prune_pre_migration_backups(backup_dir)
+        if messages or edits or users or usage or runs or expired or pre_migration:
             logger.info(
                 "retention: removed %s messages, %s edits, %s users, %s usage rows, "
-                "%s job runs and %s expired backups older than %s (ledgers older than %s)",
+                "%s job runs, %s expired backups and %s old pre-migration backups "
+                "older than %s (ledgers older than %s)",
                 messages,
                 edits,
                 users,
                 usage,
                 runs,
                 expired,
+                pre_migration,
                 message_cutoff,
                 ledger_cutoff,
             )
@@ -204,7 +212,9 @@ def rotate_backups(directory: Path, keep: int) -> int:
     """Keep the newest ``keep`` backups, delete the rest. Returns the count."""
     if keep < 1:
         raise ValueError("keep must be at least 1")
-    files = sorted(directory.glob("statisbot-*.db"))
+    # Only daily snapshots rotate. A pre-migration safety copy is named after
+    # the schema version, not a date, and must never be deleted here.
+    files = daily_backups(directory)
     stale = files[:-keep]
     for path in stale:
         path.unlink(missing_ok=True)

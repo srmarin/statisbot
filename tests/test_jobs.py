@@ -130,6 +130,37 @@ def test_rotate_backups_ignores_an_interrupted_temp_file(tmp_path: Path) -> None
     assert (tmp_path / "statisbot-2026-01-02.db.tmp").exists()
 
 
+def test_rotate_backups_ignores_pre_migration_snapshots(tmp_path: Path) -> None:
+    (tmp_path / "statisbot-2026-01-01.db").write_text("daily")
+    safety = tmp_path / "statisbot-pre-v3-20260101T000000Z.db"
+    safety.write_text("safety")
+
+    assert rotate_backups(tmp_path, keep=1) == 0
+    assert safety.exists()
+
+
+async def test_retention_keeps_pre_migration_snapshots_separate(db, tmp_path: Path) -> None:
+    app = AppContext.build(settings(retention_days=30, db_path=tmp_path / "live.db"), db=db)
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    old = app.clock.today() - timedelta(days=60)
+
+    (backup_dir / f"statisbot-{old.isoformat()}.db").write_text("daily")
+    for stamp in ("20260101T000000Z", "20260201T000000Z", "20260301T000000Z"):
+        (backup_dir / f"statisbot-pre-v3-{stamp}.db").write_text("safety")
+
+    await JobRunner(app).retention(SimpleNamespace())
+
+    # The old daily snapshot is expired, but pre-migration copies are not
+    # daily snapshots and are pruned by version, keeping the newest two.
+    assert not (backup_dir / f"statisbot-{old.isoformat()}.db").exists()
+    remaining = sorted(path.name for path in backup_dir.glob("statisbot-pre-v3-*.db"))
+    assert remaining == [
+        "statisbot-pre-v3-20260201T000000Z.db",
+        "statisbot-pre-v3-20260301T000000Z.db",
+    ]
+
+
 async def test_backup_writes_a_file(db, make_message, tmp_path: Path) -> None:
     app = AppContext.build(settings(db_path=tmp_path / "live.db"), db=db)
     await app.messages.insert_many([make_message(message_id=1)])
