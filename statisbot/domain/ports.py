@@ -12,6 +12,7 @@ from datetime import date, datetime
 from typing import Protocol
 
 from statisbot.domain.models import IngestResult, Message, UserCount
+from statisbot.domain.privacy import ForgetReport, RetentionReport
 
 
 class MessageStore(Protocol):
@@ -37,14 +38,6 @@ class MessageStore(Protocol):
         new_text: str,
         edited_at: datetime,
     ) -> bool: ...
-
-    async def forget_user(self, chat_ids: Sequence[int], user_id: int) -> int: ...
-
-    async def purge_before(self, cutoff: date) -> tuple[int, int]: ...
-
-    async def purge_usage_before(self, cutoff: date) -> int: ...
-
-    async def purge_job_runs_before(self, cutoff: date) -> int: ...
 
     async def counts_by_user(
         self,
@@ -79,8 +72,6 @@ class UserStore(Protocol):
 
     async def handles(self, chat_id: int) -> tuple[str, ...]: ...
 
-    async def prune_stale(self, cutoff: date) -> int: ...
-
 
 class JobRunStore(Protocol):
     async def try_acquire(self, job_name: str, run_date: date, now: datetime) -> bool: ...
@@ -92,3 +83,30 @@ class JobRunStore(Protocol):
     async def last_run(self, job_name: str) -> date | None: ...
 
     async def reset_claims(self) -> int: ...
+
+
+class PrefsStore(Protocol):
+    async def get(self, chat_id: int, user_id: int, key: str) -> str | None: ...
+
+    async def set(
+        self,
+        chat_id: int,
+        user_id: int,
+        key: str,
+        value: str,
+        now: datetime,
+    ) -> None: ...
+
+    async def all_for_user(self, chat_id: int, user_id: int) -> dict[str, str]: ...
+
+    async def delete_user(self, chat_id: int, user_id: int) -> int: ...
+
+
+class PrivacyStore(Protocol):
+    async def forget_user(
+        self,
+        chat_ids: Sequence[int],
+        user_id: int,
+    ) -> ForgetReport: ...
+
+    async def retention(self) -> RetentionReport: ...

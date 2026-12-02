@@ -14,21 +14,13 @@ from pathlib import Path
 from telegram.ext import ContextTypes
 
 from statisbot.handlers.base import BaseHandler, BotSender
-from statisbot.services.backups import (
-    daily_backups,
-    prune_expired_backups,
-    prune_pre_migration_backups,
-)
+from statisbot.services.backups import daily_backups
 from statisbot.services.reports import day_report_for, week_report_for
 
 logger = logging.getLogger(__name__)
 
 ReportBuilder = Callable[[int], Awaitable[str]]
 BACKUP_KEEP = 14
-# Operational ledgers are not message content. The spend ledger must keep at
-# least the current billing month, and job claims must outlive the catch-up
-# window, so they get their own floor even when retention_days is 0.
-LEDGER_RETENTION_DAYS = 90
 
 
 class JobRunner(BaseHandler):
@@ -152,49 +144,10 @@ class JobRunner(BaseHandler):
         logger.info("catalog refreshed: %s models", count)
 
     async def retention(self, context: ContextTypes.DEFAULT_TYPE) -> None:
-        today = self.app.clock.today()
-        days = self.app.settings.app.retention_days
-        message_cutoff = today - timedelta(days=days)
-        # Ledgers keep their own floor: pruning them with the message window
-        # would reset the monthly budget (retention_days=0) or make catch-up
-        # resend yesterday's report.
-        ledger_cutoff = today - timedelta(days=max(days, LEDGER_RETENTION_DAYS))
-
-        messages, edits = await self.app.messages.purge_before(message_cutoff)
-        # Everything else that outlives its usefulness: known users, the LLM
-        # spend ledger, and the scheduled-run ledger. Opted-out tombstones stay.
-        users = await self.app.users.prune_stale(message_cutoff)
-        usage = await self.app.messages.purge_usage_before(ledger_cutoff)
-        runs = await self.app.messages.purge_job_runs_before(ledger_cutoff)
-        # Rows are gone logically but still sit in free pages until the file is
-        # rebuilt. Backups older than the retention window go too, even if the
-        # 14-file rotation would have kept them.
-        vacuumed = await self.app.db.vacuum()
-        if not vacuumed:
-            logger.warning(
-                "retention: VACUUM failed; deleted rows may remain in free pages until the next run"
-            )
-        backup_dir = self.app.settings.app.db_path.parent / "backups"
-        expired = prune_expired_backups(backup_dir, message_cutoff)
-        # Pre-migration copies are not daily snapshots. Keep a couple per schema
-        # version as an upgrade escape hatch, but do not let them accumulate
-        # forever: each one is a full plaintext copy of the database.
-        pre_migration = prune_pre_migration_backups(backup_dir)
-        if messages or edits or users or usage or runs or expired or pre_migration:
-            logger.info(
-                "retention: removed %s messages, %s edits, %s users, %s usage rows, "
-                "%s job runs, %s expired backups and %s old pre-migration backups "
-                "older than %s (ledgers older than %s)",
-                messages,
-                edits,
-                users,
-                usage,
-                runs,
-                expired,
-                pre_migration,
-                message_cutoff,
-                ledger_cutoff,
-            )
+        # The privacy service owns the cutoffs, the registry-driven deletes,
+        # VACUUM and backup expiry. Keeping the orchestration there is what
+        # makes /forget and retention cover the same tables.
+        await self.app.privacy.retention()
 
     async def backup(self, context: ContextTypes.DEFAULT_TYPE) -> None:
         directory = self.app.settings.app.db_path.parent / "backups"

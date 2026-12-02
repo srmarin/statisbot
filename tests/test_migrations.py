@@ -71,18 +71,59 @@ async def test_upgrade_snapshots_the_database_at_its_current_version(
 
 async def test_v5_is_idempotent(connection: aiosqlite.Connection) -> None:
     assert await migrate(connection, target=4) == 4
-    assert await migrate(connection) == 5
+    assert await migrate(connection, target=5) == 5
     # Replaying the whole v5 step must not fail or lose metadata.
     await connection.execute("INSERT INTO app_meta (key, value) VALUES ('tz', 'Europe/Madrid')")
     await connection.commit()
     await connection.execute("PRAGMA user_version = 4")
     await connection.commit()
 
-    assert await migrate(connection) == 5
+    assert await migrate(connection, target=5) == 5
     async with connection.execute("SELECT value FROM app_meta WHERE key = 'tz'") as cursor:
         row = await cursor.fetchone()
     assert row is not None
     assert row[0] == "Europe/Madrid"
+
+
+async def test_v6_backfills_reply_target_chat_and_adds_prefs(
+    connection: aiosqlite.Connection,
+) -> None:
+    assert await migrate(connection, target=5) == 5
+    await connection.execute(
+        """
+        INSERT INTO messages (
+            chat_id, message_id, user_id, username, ts_utc, local_date, local_hour, reply_to
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (-100, 1, 1, "pablo", "2026-06-01T10:00:00.000Z", "2026-06-01", 12, 7),
+    )
+    await connection.commit()
+
+    assert await migrate(connection) == 6
+    async with connection.execute(
+        "SELECT reply_to_chat_id FROM messages WHERE message_id = 1"
+    ) as cursor:
+        row = await cursor.fetchone()
+    assert row is not None
+    assert row[0] == -100
+    assert await table_columns(connection, "user_prefs") == {
+        "chat_id",
+        "user_id",
+        "key",
+        "value",
+        "updated_at",
+    }
+
+    # Replaying v6 must not fail on the existing column or lose the backfill.
+    await connection.execute("PRAGMA user_version = 5")
+    await connection.commit()
+    assert await migrate(connection, target=6) == 6
+    async with connection.execute(
+        "SELECT reply_to_chat_id FROM messages WHERE message_id = 1"
+    ) as cursor:
+        row = await cursor.fetchone()
+    assert row is not None
+    assert row[0] == -100
 
 
 async def test_half_applied_v3_recovers(connection: aiosqlite.Connection) -> None:

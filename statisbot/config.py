@@ -124,6 +124,10 @@ class AppConfig(BaseModel):
 
     tz: str = "Europe/Madrid"
     retention_days: int = 365
+    # Activity metadata (who spoke, when and to whom, never the text) is what
+    # progression is rebuilt from. None keeps it indefinitely; an integer
+    # prunes it on its own window, independent of the message text.
+    stats_retention_days: int | None = None
     db_path: Path = Path("data/statisbot.db")
     log_level: str = "INFO"
 
@@ -141,6 +145,13 @@ class AppConfig(BaseModel):
     def _non_negative_days(cls, value: int) -> int:
         if value < 0:
             raise ValueError("retention_days cannot be negative")
+        return value
+
+    @field_validator("stats_retention_days")
+    @classmethod
+    def _non_negative_stats_days(cls, value: int | None) -> int | None:
+        if value is not None and value < 0:
+            raise ValueError("stats_retention_days cannot be negative")
         return value
 
 

@@ -12,10 +12,13 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import aiosqlite
+
 from statisbot.config import Settings
 from statisbot.context import AppContext
 from statisbot.db.connection import Database
-from statisbot.db.repositories import MessageRepository
+from statisbot.db.privacy import PrivacyRepository
+from statisbot.db.repositories import MessageRepository, PrefsRepository
 from statisbot.handlers.privacy import PrivacyHandlers
 from statisbot.rendering.reports import forget_text
 from statisbot.services.backups import prune_expired_backups, scrub_user_from_backups
@@ -93,10 +96,10 @@ async def test_forget_removes_text_from_disk(tmp_path: Path, make_message) -> No
         )
         assert SECRET.encode() in _db_bytes(path)
 
-        removed = await repo.forget_user([CHAT_ID], 1)
+        removed = await PrivacyRepository(database).forget_user([CHAT_ID], 1, now=datetime.now(UTC))
         await database.vacuum()
 
-        assert removed == 1
+        assert removed["messages"] == 1
         assert await repo.count(CHAT_ID) == 1
         assert await database.scalar("SELECT COUNT(*) FROM message_edits") == 0
 
@@ -126,7 +129,7 @@ async def test_forget_scrubs_every_backup(tmp_path: Path, make_message) -> None:
         assert SECRET.encode() in _db_bytes(backup)
         assert stat.S_IMODE(backup.stat().st_mode) == 0o600
 
-        await repo.forget_user([CHAT_ID], 1)
+        await PrivacyRepository(database).forget_user([CHAT_ID], 1, now=datetime.now(UTC))
         await database.vacuum()
 
         scrub = await scrub_user_from_backups(backup_dir, [CHAT_ID], 1)
@@ -159,6 +162,34 @@ async def test_forget_scrubs_pre_migration_snapshots(tmp_path: Path, make_messag
         await database.close()
 
     assert SECRET.encode() not in _db_bytes(safety)
+
+
+async def test_forget_scrubs_preferences_from_backups(tmp_path: Path) -> None:
+    path = tmp_path / "live.db"
+    backup_dir = tmp_path / "backups"
+    database = Database(path, readers=1)
+    await database.connect()
+    try:
+        await PrefsRepository(database).set(CHAT_ID, 1, "progression", "off", datetime.now(UTC))
+        backup = backup_dir / "statisbot-2026-06-01.db"
+        await database.backup_to(backup)
+    finally:
+        await database.close()
+
+    scrub = await scrub_user_from_backups(backup_dir, [CHAT_ID], 1)
+    assert (scrub.scrubbed, scrub.failed) == (1, 0)
+
+    connection = await aiosqlite.connect(backup)
+    try:
+        async with connection.execute(
+            "SELECT COUNT(*) FROM user_prefs WHERE chat_id = ? AND user_id = ?",
+            (CHAT_ID, 1),
+        ) as cursor:
+            row = await cursor.fetchone()
+        assert row is not None
+        assert row[0] == 0
+    finally:
+        await connection.close()
 
 
 async def test_scrub_skips_a_corrupt_backup(tmp_path: Path) -> None:
@@ -223,9 +254,9 @@ async def test_forget_user_covers_every_allowed_chat(db, make_message) -> None:
         ]
     )
 
-    removed = await repo.forget_user([-200, -100], 1)
+    removed = await PrivacyRepository(db).forget_user([-200, -100], 1, now=datetime.now(UTC))
 
-    assert removed == 2
+    assert removed["messages"] == 2
     assert await db.scalar("SELECT COUNT(*) FROM messages") == 1
     rows = await db.fetchall(
         "SELECT chat_id FROM users WHERE user_id = 1 ORDER BY chat_id",

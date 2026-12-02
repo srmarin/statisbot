@@ -12,6 +12,7 @@ from statisbot.config import Settings
 from statisbot.context import AppContext
 from statisbot.db.connection import Database
 from statisbot.db.migrations import LATEST_VERSION
+from statisbot.db.privacy import PrivacyRepository
 from statisbot.db.repositories import JobRunRepository, UserRepository
 from statisbot.domain.models import MessageKind
 from statisbot.domain.stats import summarize_day
@@ -160,7 +161,7 @@ async def test_deleted_messages_disappear_from_queries(repo, db, make_message) -
     assert await repo.count(-100) == 1
 
 
-async def test_forget_user_removes_every_message(repo, make_message) -> None:
+async def test_forget_user_removes_every_message(db, repo, make_message) -> None:
     await repo.insert_many(
         [
             make_message(message_id=1, user_id=1),
@@ -168,8 +169,8 @@ async def test_forget_user_removes_every_message(repo, make_message) -> None:
             make_message(message_id=3, user_id=2),
         ]
     )
-    removed = await repo.forget_user([-100], 1)
-    assert removed == 2
+    removed = await PrivacyRepository(db).forget_user([-100], 1, now=datetime.now(UTC))
+    assert removed["messages"] == 2
     assert await repo.count(-100) == 1
 
 
@@ -179,7 +180,7 @@ async def test_forget_removes_edit_history(repo, db, make_message) -> None:
     await repo.apply_edit(-100, 1, "secreto editado", datetime(2026, 6, 1, 11, tzinfo=UTC))
     assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 1
 
-    await repo.forget_user([-100], 1)
+    await PrivacyRepository(db).forget_user([-100], 1, now=datetime.now(UTC))
 
     assert await db.scalar("SELECT COUNT(*) FROM messages") == 0
     assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 0
@@ -202,7 +203,7 @@ async def test_forget_removes_legacy_edit_rows_without_owner(repo, db, make_mess
         """,
         (-100, 1, "viejo", "nuevo", "2026-06-01T10:00:00.000Z"),
     )
-    await repo.forget_user([-100], 1)
+    await PrivacyRepository(db).forget_user([-100], 1, now=datetime.now(UTC))
     assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 0
 
 
@@ -227,9 +228,13 @@ async def test_purge_before_removes_messages_and_edits(repo, db, make_message) -
     )
     await repo.apply_edit(-100, 1, "editado", old)
 
-    messages, edits = await repo.purge_before(date(2026, 6, 1))
+    deleted = await PrivacyRepository(db).retention(
+        message_cutoff=date(2026, 6, 1),
+        ledger_cutoff=date(2026, 6, 1),
+        stats_cutoff=None,
+    )
 
-    assert (messages, edits) == (1, 1)
+    assert (deleted["messages"], deleted["message_edits"]) == (1, 1)
     assert await repo.count(-100) == 1
     assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 0
 
@@ -352,7 +357,7 @@ async def test_forget_removes_orphaned_edits_without_owner_or_date(repo, db, mak
     )
     assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 2
 
-    await repo.forget_user([-100], 1)
+    await PrivacyRepository(db).forget_user([-100], 1, now=datetime.now(UTC))
 
     assert await db.scalar("SELECT COUNT(*) FROM message_edits") == 0
 
@@ -363,7 +368,7 @@ async def test_forget_leaves_a_minimal_tombstone(db, repo, make_message) -> None
     await repo.insert_many([make_message(message_id=1, user_id=1)])
 
     before = iso_utc(datetime.now(UTC))
-    await repo.forget_user([-100], 1)
+    await PrivacyRepository(db).forget_user([-100], 1, now=datetime.now(UTC))
     after = iso_utc(datetime.now(UTC))
 
     row = await db.fetchone(

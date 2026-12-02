@@ -18,14 +18,14 @@ from statisbot.domain.time import iso_utc, parse_iso_utc
 _INSERT_MESSAGE = """
 INSERT INTO messages (
     chat_id, message_id, user_id, username, handle, ts_utc,
-    local_date, local_hour, kind, text, reply_to, revision
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    local_date, local_hour, kind, text, reply_to, reply_to_chat_id, revision
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (chat_id, message_id) DO NOTHING
 """
 
 _SELECT_COLUMNS = """
     chat_id, message_id, user_id, username, handle, ts_utc, local_date, local_hour,
-    kind, text, reply_to, revision, deleted_at
+    kind, text, reply_to, reply_to_chat_id, revision, deleted_at
 """
 
 
@@ -42,6 +42,7 @@ def _row_to_message(row: aiosqlite.Row) -> Message:
         kind=MessageKind(row["kind"]),
         text=row["text"],
         reply_to=row["reply_to"],
+        reply_to_chat_id=row["reply_to_chat_id"],
         revision=int(row["revision"]),
         deleted_at=(None if row["deleted_at"] is None else parse_iso_utc(str(row["deleted_at"]))),
     )
@@ -60,6 +61,7 @@ def _params(message: Message) -> tuple[Any, ...]:
         message.kind.value,
         message.text,
         message.reply_to,
+        message.reply_to_chat_id,
         message.revision,
     )
 
@@ -168,101 +170,6 @@ class MessageRepository:
             )
             return True
 
-    async def forget_user(self, chat_ids: Sequence[int], user_id: int) -> int:
-        """Hard delete a user across every chat, for /forget.
-
-        One transaction, so a crash cannot leave a user half-forgotten and
-        still counted in some group. Audit rows written before ``user_id``
-        existed are matched through their message, and rows that predate both
-        the owner and the local date columns are removed as orphans: they cannot
-        be attributed to anyone, so they must not be the one thing that survives
-        /forget. The users row is kept but anonymised and marked as opted out,
-        so future ingest refuses to store the user again. Returns the number of
-        messages removed.
-        """
-        stamp = iso_utc(datetime.now(UTC))
-        deleted = 0
-        async with self._db.transaction() as connection:
-            for chat_id in chat_ids:
-                await connection.execute(
-                    """
-                    DELETE FROM message_edits
-                    WHERE chat_id = ?
-                      AND (
-                        user_id = ?
-                        OR message_id IN (
-                            SELECT message_id FROM messages
-                            WHERE chat_id = ? AND user_id = ?
-                        )
-                      )
-                    """,
-                    (chat_id, user_id, chat_id, user_id),
-                )
-                # Pre-v3 rows have no owner and no date, so no other clause can
-                # ever match them. They survive retention only by accident.
-                await connection.execute(
-                    """
-                    DELETE FROM message_edits
-                    WHERE chat_id = ? AND user_id IS NULL AND local_date IS NULL
-                    """,
-                    (chat_id,),
-                )
-                cursor = await connection.execute(
-                    "DELETE FROM messages WHERE chat_id = ? AND user_id = ?",
-                    (chat_id, user_id),
-                )
-                deleted += max(0, cursor.rowcount)
-                await connection.execute(
-                    """
-                    INSERT INTO users (
-                        chat_id, user_id, username, handle, opted_out, first_seen, last_seen
-                    ) VALUES (?, ?, '', NULL, 1, ?, ?)
-                    ON CONFLICT (chat_id, user_id) DO UPDATE SET
-                        username = excluded.username,
-                        handle = excluded.handle,
-                        opted_out = excluded.opted_out,
-                        first_seen = excluded.first_seen,
-                        last_seen = excluded.last_seen
-                    """,
-                    (chat_id, user_id, stamp, stamp),
-                )
-        return deleted
-
-    async def purge_before(self, cutoff: date) -> tuple[int, int]:
-        """Retention: delete messages and edit history older than ``cutoff``.
-
-        Rows with no local date are orphans from before the audit table gained
-        one, so they are removed as well.
-        """
-        async with self._db.transaction() as connection:
-            messages = await connection.execute(
-                "DELETE FROM messages WHERE local_date < ?",
-                (cutoff.isoformat(),),
-            )
-            edits = await connection.execute(
-                "DELETE FROM message_edits WHERE local_date IS NULL OR local_date < ?",
-                (cutoff.isoformat(),),
-            )
-            return messages.rowcount, edits.rowcount
-
-    async def purge_usage_before(self, cutoff: date) -> int:
-        """Retention for the LLM spend ledger.
-
-        The ledger carries chat ids but no message text; keeping rows past the
-        retention window would still let cost be tied back to a person.
-        """
-        return await self._db.execute(
-            "DELETE FROM llm_usage WHERE created_at < ?",
-            (cutoff.isoformat(),),
-        )
-
-    async def purge_job_runs_before(self, cutoff: date) -> int:
-        """Retention for the scheduled-run ledger."""
-        return await self._db.execute(
-            "DELETE FROM job_runs WHERE run_date < ?",
-            (cutoff.isoformat(),),
-        )
-
     async def counts_by_user(
         self,
         chat_id: int,
@@ -350,17 +257,6 @@ class UserRepository:
         )
         return bool(value)
 
-    async def prune_stale(self, cutoff: date) -> int:
-        """Retention: drop users not seen since ``cutoff``.
-
-        Opted-out tombstones are kept forever: deleting one would let the next
-        message from that user be stored again, silently breaking /forget.
-        """
-        return await self._db.execute(
-            "DELETE FROM users WHERE opted_out = 0 AND last_seen < ?",
-            (cutoff.isoformat(),),
-        )
-
     async def set_opted_out(
         self,
         chat_id: int,
@@ -414,6 +310,52 @@ class UserRepository:
             (chat_id,),
         )
         return tuple(f"@{row['handle']}" for row in rows)
+
+
+class PrefsRepository:
+    """Per-user switches, kept out of feature tables on purpose."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    async def get(self, chat_id: int, user_id: int, key: str) -> str | None:
+        value = await self._db.scalar(
+            "SELECT value FROM user_prefs WHERE chat_id = ? AND user_id = ? AND key = ?",
+            (chat_id, user_id, key),
+        )
+        return None if value is None else str(value)
+
+    async def set(
+        self,
+        chat_id: int,
+        user_id: int,
+        key: str,
+        value: str,
+        now: datetime,
+    ) -> None:
+        await self._db.execute(
+            """
+            INSERT INTO user_prefs (chat_id, user_id, key, value, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (chat_id, user_id, key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            """,
+            (chat_id, user_id, key, value, iso_utc(now)),
+        )
+
+    async def all_for_user(self, chat_id: int, user_id: int) -> dict[str, str]:
+        rows = await self._db.fetchall(
+            "SELECT key, value FROM user_prefs WHERE chat_id = ? AND user_id = ? ORDER BY key",
+            (chat_id, user_id),
+        )
+        return {str(row["key"]): str(row["value"]) for row in rows}
+
+    async def delete_user(self, chat_id: int, user_id: int) -> int:
+        return await self._db.execute(
+            "DELETE FROM user_prefs WHERE chat_id = ? AND user_id = ?",
+            (chat_id, user_id),
+        )
 
 
 class JobRunRepository:

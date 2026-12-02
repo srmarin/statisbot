@@ -13,12 +13,14 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import aiosqlite
 
 from statisbot.db.migrations import table_columns
+from statisbot.domain.ownership import TABLES, TablePolicy, TableSpecial
+from statisbot.domain.time import iso_utc
 
 logger = logging.getLogger(__name__)
 
@@ -75,55 +77,21 @@ async def scrub_user_from_backups(
 async def _scrub_one(path: Path, chat_ids: Sequence[int], user_id: int) -> None:
     connection = await aiosqlite.connect(path)
     try:
-        # Backups written before schema v3 have no owner column on
-        # message_edits; fall back to matching edits through their message.
-        columns = await table_columns(connection, "message_edits")
-        has_owner = "user_id" in columns
-        has_date = "local_date" in columns
         await connection.execute("PRAGMA secure_delete = ON")
-
-        for chat_id in chat_ids:
-            if has_owner:
-                await connection.execute(
-                    """
-                    DELETE FROM message_edits
-                    WHERE chat_id = ?
-                      AND (
-                        user_id = ?
-                        OR message_id IN (
-                            SELECT message_id FROM messages
-                            WHERE chat_id = ? AND user_id = ?
-                        )
-                      )
-                    """,
-                    (chat_id, user_id, chat_id, user_id),
-                )
-                if has_date:
-                    # Same orphan rule as live /forget: a row with no owner and
-                    # no date cannot be attributed, so it cannot be kept.
-                    await connection.execute(
-                        """
-                        DELETE FROM message_edits
-                        WHERE chat_id = ? AND user_id IS NULL AND local_date IS NULL
-                        """,
-                        (chat_id,),
-                    )
+        existing = await _table_names(connection)
+        for policy in TABLES:
+            if policy.name not in existing:
+                # A backup from before this table existed cannot contain the
+                # user's rows in it.
+                continue
+            columns = await table_columns(connection, policy.name)
+            if policy.special is TableSpecial.USERS:
+                await _scrub_users(connection, chat_ids, user_id)
+            elif policy.special is TableSpecial.EDITS:
+                await _scrub_edits(connection, chat_ids, user_id, columns)
             else:
-                await connection.execute(
-                    """
-                    DELETE FROM message_edits
-                    WHERE chat_id = ?
-                      AND message_id IN (
-                        SELECT message_id FROM messages
-                        WHERE chat_id = ? AND user_id = ?
-                      )
-                    """,
-                    (chat_id, chat_id, user_id),
-                )
-            await connection.execute(
-                "DELETE FROM messages WHERE chat_id = ? AND user_id = ?",
-                (chat_id, user_id),
-            )
+                await _scrub_owned(connection, policy, chat_ids, user_id, columns)
+                await _scrub_references(connection, policy, chat_ids, user_id, columns)
 
         await connection.commit()
         await connection.execute("VACUUM")
@@ -132,6 +100,132 @@ async def _scrub_one(path: Path, chat_ids: Sequence[int], user_id: int) -> None:
     finally:
         await connection.close()
     await asyncio.to_thread(path.chmod, 0o600)
+
+
+async def _table_names(connection: aiosqlite.Connection) -> set[str]:
+    async with connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'") as cursor:
+        rows = await cursor.fetchall()
+    return {str(row[0]) for row in rows}
+
+
+async def _scrub_users(
+    connection: aiosqlite.Connection,
+    chat_ids: Sequence[int],
+    user_id: int,
+) -> None:
+    stamp = iso_utc(datetime.now(UTC))
+    for chat_id in chat_ids:
+        await connection.execute(
+            """
+            INSERT INTO users (
+                chat_id, user_id, username, handle, opted_out, first_seen, last_seen
+            ) VALUES (?, ?, '', NULL, 1, ?, ?)
+            ON CONFLICT (chat_id, user_id) DO UPDATE SET
+                username = excluded.username,
+                handle = excluded.handle,
+                opted_out = excluded.opted_out,
+                first_seen = excluded.first_seen,
+                last_seen = excluded.last_seen
+            """,
+            (chat_id, user_id, stamp, stamp),
+        )
+
+
+async def _scrub_edits(
+    connection: aiosqlite.Connection,
+    chat_ids: Sequence[int],
+    user_id: int,
+    columns: set[str],
+) -> None:
+    # Backups written before schema v3 have no owner column on message_edits;
+    # fall back to matching edits through their message.
+    has_owner = "user_id" in columns
+    has_date = "local_date" in columns
+    for chat_id in chat_ids:
+        if has_owner:
+            await connection.execute(
+                """
+                DELETE FROM message_edits
+                WHERE chat_id = ?
+                  AND (
+                    user_id = ?
+                    OR message_id IN (
+                        SELECT message_id FROM messages
+                        WHERE chat_id = ? AND user_id = ?
+                    )
+                  )
+                """,
+                (chat_id, user_id, chat_id, user_id),
+            )
+            if has_date:
+                await connection.execute(
+                    """
+                    DELETE FROM message_edits
+                    WHERE chat_id = ? AND user_id IS NULL AND local_date IS NULL
+                    """,
+                    (chat_id,),
+                )
+        else:
+            await connection.execute(
+                """
+                DELETE FROM message_edits
+                WHERE chat_id = ?
+                  AND message_id IN (
+                    SELECT message_id FROM messages
+                    WHERE chat_id = ? AND user_id = ?
+                  )
+                """,
+                (chat_id, chat_id, user_id),
+            )
+
+
+async def _scrub_owned(
+    connection: aiosqlite.Connection,
+    policy: TablePolicy,
+    chat_ids: Sequence[int],
+    user_id: int,
+    columns: set[str],
+) -> None:
+    owner_columns = [column for column in policy.owner_columns if column in columns]
+    if not owner_columns:
+        return
+    predicate = " OR ".join(f"{column} = ?" for column in owner_columns)
+    params = [user_id] * len(owner_columns)
+    if policy.chat_column is not None and policy.chat_column in columns:
+        for chat_id in chat_ids:
+            await connection.execute(
+                f"DELETE FROM {policy.name} WHERE {policy.chat_column} = ? AND ({predicate})",
+                [chat_id, *params],
+            )
+    else:
+        await connection.execute(f"DELETE FROM {policy.name} WHERE {predicate}", params)
+
+
+async def _scrub_references(
+    connection: aiosqlite.Connection,
+    policy: TablePolicy,
+    chat_ids: Sequence[int],
+    user_id: int,
+    columns: set[str],
+) -> None:
+    reference_columns = [column for column in policy.reference_columns if column in columns]
+    if not reference_columns:
+        return
+    assignments = ", ".join(f"{column} = NULL" for column in reference_columns)
+    predicate = " OR ".join(f"{column} = ?" for column in reference_columns)
+    params = [user_id] * len(reference_columns)
+    if policy.chat_column is not None and policy.chat_column in columns:
+        for chat_id in chat_ids:
+            await connection.execute(
+                f"UPDATE {policy.name} SET {assignments} "
+                f"WHERE {policy.chat_column} = ? AND ({predicate})",
+                [chat_id, *params],
+            )
+    else:
+        await connection.execute(
+            f"UPDATE {policy.name} SET {assignments} WHERE {predicate}",
+            params,
+        )
 
 
 def daily_backups(directory: Path) -> list[Path]:

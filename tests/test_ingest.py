@@ -121,3 +121,14 @@ def test_to_message_keeps_reply_link() -> None:
     message = to_message(-100, telegram_message(reply_to_message=reply), MADRID)
     assert message is not None
     assert message.reply_to == 3
+    # No chat on the target means the current chat, which is how pre-v6 rows
+    # were implicitly treated.
+    assert message.reply_to_chat_id == -100
+
+
+def test_to_message_keeps_the_reply_target_chat() -> None:
+    reply = SimpleNamespace(message_id=3, chat_id=-200)
+    message = to_message(-100, telegram_message(reply_to_message=reply), MADRID)
+    assert message is not None
+    assert message.reply_to == 3
+    assert message.reply_to_chat_id == -200

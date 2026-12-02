@@ -10,7 +10,6 @@ from telegram.ext import ContextTypes
 
 from statisbot.handlers.base import BaseHandler
 from statisbot.rendering.reports import confirm_forget_text, forget_text, privacy_text
-from statisbot.services.backups import scrub_user_from_backups
 
 logger = logging.getLogger(__name__)
 
@@ -78,28 +77,13 @@ class PrivacyHandlers(BaseHandler):
             return
 
         chat_ids = sorted(self.app.settings.telegram.allowed_chat_ids)
-        deleted = await self.app.messages.forget_user(chat_ids, user.id)
-        # Deleted rows still exist in freed pages and in backups until both are
-        # physically rewritten. A failed VACUUM is reported but must not stop
-        # the deletion that already happened.
-        if not await self.app.db.vacuum():
-            logger.warning("forget: VACUUM failed; freed pages still hold deleted rows")
-        scrub = await scrub_user_from_backups(
-            self.app.settings.app.db_path.parent / "backups",
-            chat_ids,
-            user.id,
-        )
-        # Ids and counts: never the content.
-        logger.info(
-            "forget: user=%s chats=%s messages=%s backups_scrubbed=%s backups_failed=%s",
-            user.id,
-            chat_ids,
-            deleted,
-            scrub.scrubbed,
-            scrub.failed,
-        )
+        report = await self.app.privacy.forget_user(chat_ids, user.id)
         await query.edit_message_text(
-            forget_text(deleted, scrub.scrubbed, scrub.failed),
+            forget_text(
+                report.messages,
+                report.backups_scrubbed,
+                report.failed_backups,
+            ),
             parse_mode=ParseMode.HTML,
         )
 

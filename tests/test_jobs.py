@@ -191,7 +191,8 @@ async def test_retention_prunes_backups_older_than_the_window(db, tmp_path: Path
     assert (backup_dir / f"statisbot-{old.isoformat()}.db.tmp").exists()
 
 
-async def test_retention_prunes_stale_users_but_keeps_tombstones(db) -> None:
+async def test_retention_keeps_user_names_for_durable_progression(db) -> None:
+    """Names are the render-time lookup for progression that outlives messages."""
     app = AppContext.build(settings(retention_days=30), db=db)
     today = app.clock.today()
     old = datetime.combine(today - timedelta(days=60), time.min, tzinfo=UTC)
@@ -207,8 +208,10 @@ async def test_retention_prunes_stale_users_but_keeps_tombstones(db) -> None:
 
     await JobRunner(app).retention(SimpleNamespace())
 
+    # Progression is durable, so a name must remain resolvable even after the
+    # user's messages have expired. /forget still anonymises the tombstone.
     rows = await db.fetchall("SELECT user_id FROM users ORDER BY user_id")
-    assert [row["user_id"] for row in rows] == [2, 3]
+    assert [row["user_id"] for row in rows] == [1, 2, 3]
 
 
 async def test_retention_prunes_llm_usage_and_job_runs(db) -> None:

@@ -16,11 +16,23 @@ from dataclasses import dataclass, field
 
 from statisbot.config import Settings
 from statisbot.db.connection import Database
-from statisbot.db.repositories import JobRunRepository, MessageRepository, UserRepository
-from statisbot.domain.ports import JobRunStore, MessageStore, UserStore
+from statisbot.db.repositories import (
+    JobRunRepository,
+    MessageRepository,
+    PrefsRepository,
+    UserRepository,
+)
+from statisbot.domain.ports import (
+    JobRunStore,
+    MessageStore,
+    PrefsStore,
+    PrivacyStore,
+    UserStore,
+)
 from statisbot.domain.time import ChatClock, parse_iso_utc
 from statisbot.services.catalog import ModelCatalog
 from statisbot.services.llm import LLMGateway, OpenRouterClient
+from statisbot.services.privacy import PrivacyService
 from statisbot.services.summarizer import NullSummarizer, Summarizer
 
 logger = logging.getLogger(__name__)
@@ -53,6 +65,8 @@ class AppContext:
     messages: MessageStore
     users: UserStore
     jobs: JobRunStore
+    prefs: PrefsStore
+    privacy: PrivacyStore
     summarizer: Summarizer
     catalog: ModelCatalog | None = None
     summary_cooldown: float = 3.0
@@ -71,6 +85,7 @@ class AppContext:
         catalog: ModelCatalog | None = None,
     ) -> AppContext:
         database = db or Database(settings.app.db_path)
+        clock = ChatClock(settings.app.tz)
 
         if summarizer is None and settings.llm.enabled:
             catalog = catalog or ModelCatalog(database, base_url=settings.llm.base_url)
@@ -89,11 +104,13 @@ class AppContext:
 
         return cls(
             settings=settings,
-            clock=ChatClock(settings.app.tz),
+            clock=clock,
             db=database,
             messages=MessageRepository(database),
             users=UserRepository(database),
             jobs=JobRunRepository(database),
+            prefs=PrefsRepository(database),
+            privacy=PrivacyService(database, clock, settings),
             summarizer=summarizer or NullSummarizer(),
             catalog=catalog,
         )

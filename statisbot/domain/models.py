@@ -69,6 +69,10 @@ class Message:
     text: str | None = None
     handle: str | None = None
     reply_to: int | None = None
+    # Telegram can quote a message from another chat. Joining only on
+    # message_id would then credit a same-numbered message in the current chat,
+    # so the target's chat id is part of the reply identity.
+    reply_to_chat_id: int | None = None
     revision: int = 0
     deleted_at: datetime | None = None
 
@@ -79,6 +83,10 @@ class Message:
             raise ValueError(f"local_hour out of range: {self.local_hour}")
         if self.revision < 0:
             raise ValueError("revision cannot be negative")
+        if self.reply_to is not None and self.reply_to_chat_id is None:
+            # Replies stored before this column existed were same-chat. Making
+            # that explicit keeps every join on (chat, message) valid.
+            object.__setattr__(self, "reply_to_chat_id", self.chat_id)
 
     @property
     def visible(self) -> bool:

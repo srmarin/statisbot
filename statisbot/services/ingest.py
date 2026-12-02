@@ -79,6 +79,15 @@ def to_message(chat_id: int, message: Any, clock: ChatClock) -> Message | None:
 
     reply_to_message = getattr(message, "reply_to_message", None)
     reply_to = getattr(reply_to_message, "message_id", None) if reply_to_message else None
+    # PTB exposes Message.chat_id; fall back to the nested chat object and then
+    # to the current chat, which is where pre-v6 replies were assumed to live.
+    reply_to_chat_id = None
+    if reply_to is not None:
+        reply_to_chat_id = (
+            getattr(reply_to_message, "chat_id", None)
+            or getattr(getattr(reply_to_message, "chat", None), "id", None)
+            or chat_id
+        )
 
     return Message(
         chat_id=chat_id,
@@ -92,4 +101,5 @@ def to_message(chat_id: int, message: Any, clock: ChatClock) -> Message | None:
         kind=detect_kind(message),
         text=extract_text(message),
         reply_to=int(reply_to) if reply_to is not None else None,
+        reply_to_chat_id=reply_to_chat_id,
     )

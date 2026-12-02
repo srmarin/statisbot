@@ -175,6 +175,8 @@ def privacy_text(retention_days: int, policy: str) -> str:
         f"{retention}\n"
         "No guardo tu número de teléfono ni tu foto de perfil.\n\n"
         f"{provider}\n\n"
+        "También guardo tus preferencias por usuario (por ejemplo, si desactivas "
+        "el progreso); /forget las borra igual.\n\n"
         "Si quieres que borre todo lo tuyo, incluido el historial de ediciones, "
         "usa /forget."
     )

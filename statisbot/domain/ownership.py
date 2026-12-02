@@ -1,0 +1,109 @@
+"""Which tables hold personal data, and how they are purged.
+
+This is pure metadata: no SQL, no database import. The privacy repository and
+the schema guard both read it, so a new table cannot be forgotten in one place
+and remembered in another.
+
+Two kinds of user columns matter:
+
+* ``owner_columns`` identify the row's owner. Deleting the user deletes the row.
+* ``reference_columns`` merely point at a user from somebody else's row. The
+  row survives, the reference is nulled, and derived data is rebuilt.
+
+A table with a user id that is neither is a bug, and ``schema_problems`` fails
+the build for it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+
+class Retention(StrEnum):
+    """Which window applies when retention prunes a table."""
+
+    CONTENT = "content"  # messages and edits: app.retention_days
+    LEDGER = "ledger"  # operational ledgers: 90-day floor
+    STATS = "stats"  # activity/progression: app.stats_retention_days
+    NEVER = "never"  # names, preferences, metadata
+
+
+class DateKind(StrEnum):
+    DATE = "date"  # a YYYY-MM-DD column
+    TIMESTAMP = "timestamp"  # an ISO-8601 UTC instant
+
+
+class TableSpecial(StrEnum):
+    NONE = "none"
+    EDITS = "edits"  # pre-v3 rows have no owner; delete them via their message
+    USERS = "users"  # anonymise the row, never delete it
+
+
+@dataclass(frozen=True, slots=True)
+class TablePolicy:
+    name: str
+    owner_columns: tuple[str, ...] = ()
+    reference_columns: tuple[str, ...] = ()
+    date_column: str | None = None
+    date_kind: DateKind = DateKind.DATE
+    retention: Retention = Retention.CONTENT
+    special: TableSpecial = TableSpecial.NONE
+    chat_column: str | None = "chat_id"
+
+
+# Order matters for /forget: message_edits must be deleted while the messages
+# they point at still exist, so legacy rows with no owner can be matched.
+TABLES: tuple[TablePolicy, ...] = (
+    TablePolicy(
+        name="message_edits",
+        owner_columns=("user_id",),
+        date_column="local_date",
+        special=TableSpecial.EDITS,
+    ),
+    TablePolicy(
+        name="messages",
+        owner_columns=("user_id",),
+        date_column="local_date",
+    ),
+    TablePolicy(
+        name="users",
+        owner_columns=("user_id",),
+        date_column="last_seen",
+        # Names are the render-time lookup for durable progression. They are
+        # small and are anonymised by /forget; retention does not prune them.
+        retention=Retention.NEVER,
+        special=TableSpecial.USERS,
+    ),
+    TablePolicy(
+        name="user_prefs",
+        owner_columns=("user_id",),
+        date_column="updated_at",
+        # A preference is not content. It lives while the user row does, and
+        # /forget deletes it explicitly.
+        retention=Retention.NEVER,
+    ),
+    TablePolicy(
+        name="llm_usage",
+        date_column="created_at",
+        date_kind=DateKind.TIMESTAMP,
+        retention=Retention.LEDGER,
+        chat_column=None,
+    ),
+    TablePolicy(
+        name="job_runs",
+        date_column="run_date",
+        retention=Retention.LEDGER,
+        chat_column=None,
+    ),
+    TablePolicy(
+        name="model_catalog",
+        date_column="fetched_at",
+        date_kind=DateKind.TIMESTAMP,
+        retention=Retention.NEVER,
+        chat_column=None,
+    ),
+    TablePolicy(name="app_meta", retention=Retention.NEVER, chat_column=None),
+)
+
+TABLES_BY_NAME: dict[str, TablePolicy] = {policy.name: policy for policy in TABLES}
