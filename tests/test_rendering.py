@@ -164,6 +164,11 @@ def test_privacy_text_uses_a_finite_stats_window_when_configured() -> None:
     assert "aparte de los mensajes" in text
 
 
+def test_privacy_text_zero_stats_window_is_worded_like_daily_retention() -> None:
+    text = privacy_text(365, "zdr_strict", stats_retention_days=0)
+    assert "al terminar el día" in text
+
+
 def test_privacy_text_differs_when_a_non_zdr_fallback_is_allowed() -> None:
     strict = privacy_text(365, "zdr_strict")
     fallback = privacy_text(365, "non_zdr_fallback")

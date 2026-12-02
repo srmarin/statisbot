@@ -163,6 +163,11 @@ def privacy_text(
             "Los metadatos de actividad (quién habla, cuándo y a quién responde, "
             "sin el texto) se conservan indefinidamente para el progreso."
         )
+    elif stats_retention_days == 0:
+        stats_retention = (
+            "Los metadatos de actividad (quién habla, cuándo y a quién responde, "
+            "sin el texto) se borran al terminar el día."
+        )
     else:
         stats_retention = (
             "Los metadatos de actividad (quién habla, cuándo y a quién responde, "
