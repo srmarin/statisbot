@@ -66,6 +66,7 @@ def test_application_registers_callbacks_and_commands() -> None:
         "juicio",
         "juicios",
         "porra",
+        "logs",
     } <= commands
     patterns = {
         handler.pattern.pattern

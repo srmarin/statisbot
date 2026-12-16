@@ -41,6 +41,7 @@ Python 3.13, SQLite, python-telegram-bot, OpenRouter.
 | `/bromas [on\|off]` | opt in to joke titles such as El Fantasma, monologue callouts and the weekly roast (off by default) |
 | `/forget` | delete everything of mine, including messages and backups |
 | `/estado` | admin: timezone, retention, catalog and LLM spend |
+| `/logs [n] [todo]` | admin: the last warnings and errors since the bot started (`todo` adds normal activity), always sent by private message, secrets redacted; also works in a private chat with the bot |
 
 Scheduled work, all in the configured timezone:
 
@@ -306,6 +307,7 @@ Model selection has two modes:
   still sends `zdr: true` and `data_collection: "deny"`, but it cannot inspect
   which endpoints a preset may route to; for the strict endpoint-level guarantee
   use discovery, or create the preset with ZDR-only routing in the dashboard.
+  If the preset fails or answers with nothing, discovery's models are tried next.
 
 Under the default `zdr_strict` policy, every request's provider options include
 `zdr: true`, `data_collection: "deny"`, `require_parameters: true` and
@@ -318,7 +320,7 @@ and price constraints, so it is not the strict guarantee.
 own sub-cap (`games_budget_usd`, default $0.40) inside `monthly_budget_usd`.
 Discovery ranks by price, and the cheapest model is rarely the funniest, so the
 role has a `prefer` list: tried in order, only with models discovery already
-accepted, so the ZDR and price rules hold. With a preset, the preset wins.
+accepted, so the ZDR and price rules hold. Those models go before a preset too.
 
 The opt-in weekly roast goes through the same gateway, tagged
 `llm_usage.purpose = 'roast'`, with its own monthly sub-cap
@@ -343,7 +345,7 @@ snapshot.
 
 ## Tests
 
-`make check` runs 765 tests in a few seconds. The interesting ones:
+`make check` runs 774 tests in a few seconds. The interesting ones:
 
 - both DST transitions, and the 23/25-hour days they produce;
 - local midnight boundaries (a 23:30 UTC message belongs to the next local day);

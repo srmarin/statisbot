@@ -147,6 +147,7 @@ class ModelCatalog:
         *,
         min_context: int,
         max_price_in_per_m: float | None,
+        max_price_out_per_m: float | None = None,
         min_uptime: float,
         min_completion_tokens: int = 0,
         strict_zdr: bool = True,
@@ -164,6 +165,7 @@ class ModelCatalog:
                 or model.max_completion_tokens >= min_completion_tokens
             )
             and (max_price_in_per_m is None or model.prompt_price <= max_price_in_per_m)
+            and (max_price_out_per_m is None or model.completion_price <= max_price_out_per_m)
         ]
         models.sort(key=lambda m: (m.prompt_price, m.completion_price, -m.uptime, m.model_id))
         return [model.model_id for model in models]

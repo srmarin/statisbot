@@ -16,6 +16,7 @@ from statisbot.domain.trials import (
     LOOKBACK,
     JudgedTrial,
     Refusal,
+    extract_json,
     judge_prompt,
     label_participants,
     parse_verdict,
@@ -23,10 +24,12 @@ from statisbot.domain.trials import (
     select_evidence,
 )
 from statisbot.services.games import GameLLM
+from statisbot.services.llm import LLMFailure
 
 logger = logging.getLogger(__name__)
 
-JUDGE_MAX_TOKENS = 700
+# About three times a normal ruling: a truncated answer is not valid JSON.
+JUDGE_MAX_TOKENS = 1200
 # A malformed answer is usually a one-off; a second one is not worth the money.
 JUDGE_ATTEMPTS = 2
 
@@ -95,11 +98,20 @@ class TrialService:
                 max_tokens=JUDGE_MAX_TOKENS,
             )
             if raw is None:
-                break  # no budget or no model: asking again changes nothing
+                # No budget or no model: asking again changes nothing.
+                if self._judge.game_failure() is LLMFailure.BUDGET:
+                    return Refusal.NO_BUDGET
+                return Refusal.JUDGE_DOWN
             verdict = parse_verdict(raw, labels, names, required=required)
             if isinstance(verdict, Refusal):
                 return verdict
             if verdict is not None:
                 return await self._repo.create(chat_id, requester_id, verdict, now)
-            logger.warning("unusable ruling for chat %s", chat_id)
+            # What it said quotes the chat, so only its shape is logged.
+            logger.warning(
+                "unusable ruling for chat %s: %s chars, %s",
+                chat_id,
+                len(raw),
+                "wrong parties or empty ruling" if extract_json(raw) else "not a JSON object",
+            )
         return Refusal.JUDGE_FAILED

@@ -253,7 +253,7 @@ async def test_provider_options_send_zdr_and_a_price_cap(db) -> None:
     assert provider["data_collection"] == "deny"
     assert provider["require_parameters"] is True
     assert provider["sort"] == "price"
-    assert provider["max_price"] == {"prompt": 0.10, "completion": 0.10}
+    assert provider["max_price"] == {"prompt": 0.10, "completion": 0.40}
 
 
 async def test_provider_options_use_the_smart_role_cap(db) -> None:
@@ -288,14 +288,36 @@ async def test_repeated_failures_open_the_breaker(db) -> None:
     assert len(client.calls) == calls_before  # blocked, so not attempted again
 
 
-async def test_preset_is_used_instead_of_the_catalog(db) -> None:
+async def test_preset_goes_before_the_catalog(db) -> None:
     catalog = FakeCatalog(["catalog/model"])
     client = FakeClient()
     llm = gateway(db, catalog, client, settings_override=settings(model="@preset/cheapest"))
 
     assert await llm.summarize(messages(2)) == "resumen"
     assert client.calls == ["@preset/cheapest"]
-    assert catalog.queries == []  # discovery is bypassed entirely
+
+
+async def test_an_empty_preset_answer_falls_back_to_discovery(db) -> None:
+    empty = Completion(text="", completion_tokens=400, finish_reason="length")
+    client = FakeClient(script={"@preset/cheapest": empty})
+    llm = gateway(
+        db,
+        FakeCatalog(["catalog/model"]),
+        client,
+        settings_override=settings(model="@preset/cheapest"),
+    )
+
+    assert await llm.summarize(messages(2)) == "resumen"
+    assert client.calls == ["@preset/cheapest", "catalog/model"]
+
+
+async def test_games_try_their_own_models_before_the_preset(db) -> None:
+    preferred = "mistralai/mistral-large-2512"
+    override = settings(model="@preset/cheapest")
+    llm = gateway(db, FakeCatalog(["tiny/cheap", preferred]), FakeClient(), override)
+    assert await llm.candidates_for(Role.GAME) == [preferred, "@preset/cheapest"]
+    llm = gateway(db, FakeCatalog(["tiny/cheap"]), FakeClient(), override)
+    assert await llm.candidates_for(Role.GAME) == ["@preset/cheapest", "tiny/cheap"]
 
 
 async def test_preset_still_sends_zdr_options(db) -> None:

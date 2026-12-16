@@ -114,6 +114,7 @@ def _register_handlers(application: TelegramApp, handlers: Handlers) -> None:
     application.add_handler(CommandHandler("bromas", handlers.titles.jokes))
     application.add_handler(CommandHandler(["duelo", "duelos"], handlers.duels.duel))
     application.add_handler(CommandHandler("estado", handlers.admin.status))
+    application.add_handler(CommandHandler("logs", handlers.admin.logs))
     application.add_handler(CommandHandler("rachas", handlers.streaks.streaks))
     application.add_handler(CommandHandler("momento", handlers.moments.moment))
     application.add_handler(CommandHandler("taldia", handlers.moments.on_this_day))

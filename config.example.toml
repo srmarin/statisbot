@@ -50,6 +50,7 @@ unknown_cost_price_per_m = 1.0
 [llm.roles.fast]
 min_context = 16000
 max_price_in_per_m = 0.10
+max_price_out_per_m = 0.40
 
 [llm.roles.smart]
 min_context = 128000
