@@ -187,3 +187,12 @@ puras y tests.
 
 # 0.0.1
 [pro] Despliegue de imagen con docker y docker-compose para desarrollo en local.
+- `/juicio`: la IA lee la última bronca (o la del mensaje al que respondes) y
+  dicta sentencia, con costas de 20 monedas, desacato para quien intente
+  manipularla y una apelación que vota el grupo. `/juicios` lleva el historial.
+- `/monedas`: saldo, paga diaria y ranking. Las misiones completadas, también las
+  antiguas, y los duelos ganados se ingresan solos.
+- `/porra`: apuestas con botones, en lenguaje natural o con hora y opciones
+  exactas. El resultado lo vota el grupo y quien gana no puede decidirlo solo.
+- Rol `game` para el LLM, con modelos preferidos y presupuesto propio
+  (`games_budget_usd`).

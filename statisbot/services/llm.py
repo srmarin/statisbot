@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 class Role(StrEnum):
     FAST = "fast"
     SMART = "smart"
+    GAME = "game"
 
 
 class Purpose(StrEnum):
@@ -47,6 +48,7 @@ class Purpose(StrEnum):
 
     SUMMARY = "summary"
     ROAST = "roast"
+    GAME = "game"
 
 
 MAX_TEXT_CHARS = 500
@@ -327,6 +329,33 @@ class LLMGateway:
             logger.warning("roast for chat %s exceeded its %.1fs deadline", chat_id, deadline)
             return None
 
+    async def play(
+        self,
+        *,
+        system: str,
+        prompt: str,
+        chat_id: int,
+        temperature: float,
+        max_tokens: int,
+    ) -> str | None:
+        """One call for a game (/juicio, /porra), under its own monthly sub-cap."""
+        deadline = self._settings.llm.summary_deadline_seconds
+        try:
+            async with asyncio.timeout(deadline):
+                return await self._complete(
+                    role=Role.GAME,
+                    system=system,
+                    user=prompt,
+                    chat_id=chat_id,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    purpose=Purpose.GAME,
+                    purpose_budget=self._settings.llm.games_budget_usd,
+                )
+        except TimeoutError:
+            logger.warning("game call for chat %s exceeded its %.1fs deadline", chat_id, deadline)
+            return None
+
     async def spent_this_month(self, purpose: Purpose | None = None) -> float:
         now = datetime.now(UTC)
         start = datetime(now.year, now.month, 1, tzinfo=UTC)
@@ -356,6 +385,7 @@ class LLMGateway:
             "spent": await self.spent_this_month(),
             "remaining": await self.remaining_budget(),
             "roast_spent": await self.spent_this_month(Purpose.ROAST),
+            "games_spent": await self.spent_this_month(Purpose.GAME),
         }
 
     async def aclose(self) -> None:
@@ -608,13 +638,16 @@ class LLMGateway:
             return [preset]
 
         config = self._role_config(role)
-        return await self._catalog.candidates(
+        found = await self._catalog.candidates(
             min_context=config.min_context,
             max_price_in_per_m=config.max_price_in_per_m,
             min_uptime=self._settings.llm.min_uptime,
             min_completion_tokens=min_completion_tokens,
             strict_zdr=self._settings.llm.policy != "non_zdr_fallback",
         )
+        # Discovery has the last word: a preferred model it did not return is
+        # too expensive, down or not ZDR, and is skipped.
+        return [model for model in config.prefer if model in found] or found
 
     def provider_options(self, role: str) -> dict[str, Any]:
         """Provider routing options for ``role``.
@@ -628,9 +661,11 @@ class LLMGateway:
             options["zdr"] = True
             options["require_parameters"] = True
             options["sort"] = "price"
-            cap = self._role_config(role).max_price_in_per_m
+            config = self._role_config(role)
+            cap = config.max_price_in_per_m
             if cap is not None and math.isfinite(cap):
-                options["max_price"] = {"prompt": cap, "completion": cap}
+                out = config.max_price_out_per_m
+                options["max_price"] = {"prompt": cap, "completion": cap if out is None else out}
         return {"provider": options}
 
     def _role_config(self, role: str) -> RoleConfig:

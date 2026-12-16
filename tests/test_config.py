@@ -101,7 +101,7 @@ def test_partial_roles_are_completed_with_defaults() -> None:
     settings = Settings(llm={"roles": {"fast": {"min_context": 5000}}})
     assert settings.llm.roles["fast"].min_context == 5000
     assert settings.llm.roles["smart"].min_context == 128_000
-    assert set(settings.llm.roles) == {"fast", "smart"}
+    assert set(settings.llm.roles) == {"fast", "smart", "game"}
 
 
 @pytest.mark.parametrize(

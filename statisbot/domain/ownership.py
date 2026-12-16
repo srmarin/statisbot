@@ -148,6 +148,61 @@ TABLES: tuple[TablePolicy, ...] = (
         retention=Retention.CONTENT,
     ),
     TablePolicy(
+        name="wallets",
+        # No date column: pruning a balance would take a member's coins away.
+        # STATS is what makes /progreso off delete it.
+        owner_columns=("user_id",),
+        retention=Retention.STATS,
+    ),
+    TablePolicy(
+        name="coin_ledger",
+        # The balance lives in wallets, so old movements can age out.
+        owner_columns=("user_id",),
+        date_column="created_at",
+        date_kind=DateKind.TIMESTAMP,
+        retention=Retention.STATS,
+    ),
+    TablePolicy(
+        name="trials",
+        # Generated text about both parties: either one leaving deletes it.
+        owner_columns=("winner_user_id", "loser_user_id"),
+        reference_columns=("requester_user_id",),
+        date_column="created_at",
+        date_kind=DateKind.TIMESTAMP,
+        retention=Retention.CONTENT,
+    ),
+    TablePolicy(
+        name="trial_votes",
+        # Deleted when the appeal closes; retention only catches an orphan.
+        owner_columns=("user_id",),
+        date_column="updated_at",
+        date_kind=DateKind.TIMESTAMP,
+        retention=Retention.LEDGER,
+    ),
+    TablePolicy(
+        name="porra_bets",
+        # Pruned with its porra (ON DELETE CASCADE), never on its own date: a
+        # stake must not vanish from a bet that is still open.
+        owner_columns=("user_id",),
+        retention=Retention.STATS,
+    ),
+    TablePolicy(
+        name="porra_votes",
+        owner_columns=("user_id",),
+        date_column="updated_at",
+        date_kind=DateKind.TIMESTAMP,
+        retention=Retention.LEDGER,
+    ),
+    TablePolicy(
+        name="porras",
+        # The question is typed text and belongs to the group, like a quedada.
+        # vote_ends_at is in the future for as long as the porra is active.
+        reference_columns=("creator_user_id",),
+        date_column="vote_ends_at",
+        date_kind=DateKind.TIMESTAMP,
+        retention=Retention.CONTENT,
+    ),
+    TablePolicy(
         name="users",
         owner_columns=("user_id",),
         date_column="last_seen",

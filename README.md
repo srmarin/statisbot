@@ -30,6 +30,10 @@ Python 3.13, SQLite, python-telegram-bot, OpenRouter.
 | `/recordatorios` | the group's pending reminders, with cancel buttons for your own (admins: all) |
 | `/mapa [semana\|mes]` | weekday × hour heatmap PNG of the last 7 or 30 days, from the activity ledger (alias `/heatmap`; `bits.heatmap`) |
 | `/palabra` | most repeated word of the week so far: stopwords, links, mentions and laughs left out, counted once per message (`bits.word_of_week`) |
+| `/juicio [@a @b] [reason]` | the LLM rules on the last two hours' quarrel, or on the one around the message you reply to: winner, worst fallacy, sentence. The loser pays 20 coins and can appeal once within 24 h to a group vote |
+| `/juicios` | trials won and lost per member |
+| `/porra [bet]` | bet coins with buttons. Free text (or a reply to somebody's boast) goes through the LLM; `/porra 2h ¿Quién gana? \| Madrid \| Barça` does not. On its own, lists the active ones |
+| `/monedas` | balance, the daily allowance (claimed by asking), last movements and the ranking (alias `/saldo`) |
 | `/all` | mention everyone the bot has seen |
 | `/privacidad` | what is stored and for how long |
 | `/progreso [on\|off]` | delete my progression metadata or re-enable recording (alias `/juego`) |
@@ -43,6 +47,8 @@ Scheduled work, all in the configured timezone:
 | Time | Job |
 |---|---|
 | every minute | `reminders_due`: deliver due reminders, once each |
+| every minute | `trial_tick` and `porra_tick`: close appeals, stop bets and settle votes whose time is up |
+| every 10 min | `coin_rewards`: pay completed quests and duels won, once each, silently |
 | 00:00:05 daily | daily report for the completed day |
 | 00:00:05 Monday | weekly report for the completed Monday–Sunday week, with titles, the best gardener (largest weekly plant growth), the palabra de la semana and the opt-in roast |
 | 00:00:10 Monday | duels: settle last week, crown the winners, draw this week's 1v1 pairings |
@@ -204,6 +210,25 @@ rejected; caps are 5 pending per member and 20 per chat. The delivered message
 mentions only its creator (a `tg://user` text mention, since they asked to be
 pinged). Cancel, delivery and `/forget` delete the row.
 
+Coins live in `wallets` (the balance) and `coin_ledger` (why it changed), always
+written in one transaction. Retention prunes the ledger, never a balance. One-off
+payments carry a `ref` with a UNIQUE constraint, so a quest, a duel or a daily
+allowance is paid once. Everybody starts with 100. Trials only move coins between
+the parties, so they cannot be farmed.
+
+`/juicio` sends the LLM at most 80 messages, with participants labelled `P1`,
+`P2`..., and only accepts an answer naming two of them. Instructions inside the
+chat are treated as evidence, and as contempt of court (15 coins). `trials` keeps
+the ruling, not the messages; either party's `/forget` deletes it. Unlike the
+other jokes it is on by default: `/bromas off` keeps a member, and their
+messages, out of every trial.
+
+A porra takes the stakes when they are placed and pays the pot in proportion to
+the winning stakes. After betting closes the group votes the result: two votes
+(three with more than three bettors), at least one from somebody who does not win
+with it. A vote unsettled after seven days takes the fair lead or refunds
+everybody, and so does a porra with bets on one side only.
+
 `local_date` and `local_hour` are the columns the daily, weekly, top and chart queries use. On a DST day
 the local day is 23 or 25 hours long; reports filter on those columns, and only
 the relative `/resumen` windows build a UTC range (`ChatClock.day_bounds_utc`)
@@ -289,6 +314,12 @@ caps both prompt and completion at that figure. `policy = "non_zdr_fallback"`
 is an escape hatch: it still sends `data_collection: "deny"` but drops the ZDR
 and price constraints, so it is not the strict guarantee.
 
+`/juicio` and `/porra` use the `game` role, tagged `purpose = 'game'`, with their
+own sub-cap (`games_budget_usd`, default $0.40) inside `monthly_budget_usd`.
+Discovery ranks by price, and the cheapest model is rarely the funniest, so the
+role has a `prefer` list: tried in order, only with models discovery already
+accepted, so the ZDR and price rules hold. With a preset, the preset wins.
+
 The opt-in weekly roast goes through the same gateway, tagged
 `llm_usage.purpose = 'roast'`, with its own monthly sub-cap
 (`roast_budget_usd`, default $0.05) inside `monthly_budget_usd` and a
@@ -312,7 +343,7 @@ snapshot.
 
 ## Tests
 
-`make check` runs 713 tests in about a second. The interesting ones:
+`make check` runs 765 tests in a few seconds. The interesting ones:
 
 - both DST transitions, and the 23/25-hour days they produce;
 - local midnight boundaries (a 23:30 UTC message belongs to the next local day);
@@ -349,7 +380,10 @@ snapshot.
   deleted, edited, forgotten or opted-out message never coming back;
 - monologues: no callout without opt-in, one per monologue, cooldowns, flat
   chats skipped and ingest never blocked; the roast's sub-cap refusing before
-  any provider call, its spend in `/estado`, and the canned fallback.
+  any provider call, its spend in `/estado`, and the canned fallback;
+- games: every balance matching its ledger, winners unable to declare themselves
+  winners, the pot paid out exactly, an appeal swapping sides and money once, and
+  a ruling that names outsiders, pings or is not JSON never being published.
 
 ## Limitations
 

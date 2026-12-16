@@ -38,9 +38,12 @@ class AdminHandlers(BaseHandler):
                 f"<b>Presupuesto restante:</b> ${status.remaining_usd:.2f}",
                 f"<b>Roast semanal:</b> ${status.roast_spent_usd:.4f} "
                 f"de ${status.roast_budget_usd:.2f} este mes",
+                f"<b>Juicios y porras:</b> ${status.games_spent_usd:.4f} "
+                f"de ${status.games_budget_usd:.2f} este mes",
             ]
         else:
             lines.append("<b>LLM:</b> desactivado (sin clave de API)")
             lines.append("<b>Roast semanal:</b> frases de reserva, sin gasto")
+            lines.append("<b>Juicios:</b> cerrados. <b>Porras:</b> solo con hora exacta")
 
         await self.reply(update, "\n".join(lines))

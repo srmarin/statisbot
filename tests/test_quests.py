@@ -512,8 +512,8 @@ async def test_misiones_shows_everything_on_one_screen(db, make_message, tmp_pat
     assert "✅" in text and "¡Completada!" in text
     assert "1/3" in text  # one of three people
     assert "Llevas <b>1 de 3</b>" in text
-    assert f"Recompensa apuntada: {QUEST_REWARD}" in text
-    assert "Aún no hay monedas" in text
+    assert f"Recompensa: {QUEST_REWARD}" in text
+    assert "/monedas" in text
     assert "nunca el texto" in text
     assert "una sola vez" in text
 

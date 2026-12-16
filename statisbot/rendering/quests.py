@@ -88,9 +88,8 @@ def quest_board_text(board: QuestBoard) -> str:
     ]
     if board.reward_earned:
         lines.append(
-            f"🏅 Recompensa apuntada: {board.reward_earned} "
-            f"{plural(board.reward_earned, 'punto')}. Aún no hay monedas en las que "
-            "canjearla; queda guardada para cuando las haya."
+            f"🏅 Recompensa: {board.reward_earned} {plural(board.reward_earned, 'moneda')}. "
+            "Se ingresa sola en tu cartera: /monedas."
         )
     lines += [
         "",

@@ -209,10 +209,10 @@ def test_every_problem_has_a_message() -> None:
 async def test_v13_creates_reminders_and_replays(tmp_path: Path) -> None:
     async with aiosqlite.connect(tmp_path / "m.db") as connection:
         await migrate(connection, target=12)
-        await migrate(connection)
+        await migrate(connection, target=13)
         # Replaying the step (a crash before user_version was bumped) is a no-op.
         await connection.execute("PRAGMA user_version = 12")
-        assert await migrate(connection) == 13
+        assert await migrate(connection, target=13) == 13
         cursor = await connection.execute("PRAGMA table_info(reminders)")
         columns = {row[1] for row in await cursor.fetchall()}
     assert {"chat_id", "user_id", "text", "due_at", "claimed_at", "attempts"} <= columns
