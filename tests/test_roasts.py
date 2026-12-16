@@ -37,7 +37,13 @@ from statisbot.rendering.format import split_message
 from statisbot.rendering.reports import help_text, privacy_text
 from statisbot.rendering.roasts import roast_section
 from statisbot.rendering.titles import jokes_off_text, jokes_text
-from statisbot.services.llm import Completion, LLMGateway, Purpose
+from statisbot.services.llm import (
+    REASONING_HEADROOM,
+    ROAST_MAX_TOKENS,
+    Completion,
+    LLMGateway,
+    Purpose,
+)
 from statisbot.services.reports import WeeklyReportTask
 from statisbot.services.roasts import RoastService
 
@@ -376,7 +382,7 @@ async def test_roast_goes_through_the_zdr_gateway_and_is_accounted(db, tmp_path:
 
     assert text == "Párrafo @Ana\ncon guasa."
     call = client.calls[0]
-    assert call["max_tokens"] == 160
+    assert call["max_tokens"] == ROAST_MAX_TOKENS + REASONING_HEADROOM
     assert call["extra_body"]["provider"]["zdr"] is True  # type: ignore[index]
     assert call["extra_body"]["provider"]["data_collection"] == "deny"  # type: ignore[index]
     row = await db.fetchone("SELECT purpose, status, cost_usd FROM llm_usage")
@@ -396,7 +402,7 @@ async def test_roast_budget_is_a_hard_sub_cap(db, tmp_path: Path) -> None:
 
 async def test_roast_budget_counts_only_roasts(db, tmp_path: Path) -> None:
     client = FakeClient()
-    llm = gateway(db, tmp_path, client, roast_budget_usd=0.001)
+    llm = gateway(db, tmp_path, client, roast_budget_usd=0.002)
     # Earlier summary spend does not eat the roast's cap...
     await db.execute(
         """
@@ -408,7 +414,7 @@ async def test_roast_budget_counts_only_roasts(db, tmp_path: Path) -> None:
     )
     assert await llm.roast("Persona: Ana") is not None
     # ...but earlier roast spend does.
-    await db.execute("UPDATE llm_usage SET cost_usd = 0.001 WHERE purpose = 'roast'")
+    await db.execute("UPDATE llm_usage SET cost_usd = 0.002 WHERE purpose = 'roast'")
     assert await llm.roast("Persona: Ana") is None
     assert len(client.calls) == 1
 

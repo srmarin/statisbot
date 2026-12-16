@@ -14,7 +14,7 @@ from telegram.error import Forbidden
 from statisbot.config import Settings
 from statisbot.context import AppContext
 from statisbot.handlers.admin import AdminHandlers
-from statisbot.logging_setup import RecentLogs
+from statisbot.logging_setup import RecentLogs, configure_logging, recent_logs
 
 CHAT_ID, ADMIN, OTHER = -100, 99, 1
 TOKEN = "123456:SECRET"
@@ -112,3 +112,23 @@ async def test_empty_and_bounded(db: Any, tmp_path: Path) -> None:
     for index in range(5):
         buffer.emit(logging.LogRecord("x", logging.ERROR, "", 0, "n%s", (index,), None))
     assert [line.text for line in buffer.recent(10)] == ["n2", "n3", "n4"]
+
+
+async def test_normal_activity_never_pushes_out_an_error() -> None:
+    buffer = RecentLogs(capacity=3)
+    buffer.emit(logging.LogRecord("x", logging.ERROR, "", 0, "boom", (), None))
+    for index in range(50):
+        buffer.emit(logging.LogRecord("x", logging.INFO, "", 0, "tick%s", (index,), None))
+    assert [line.text for line in buffer.recent(10)] == ["boom"]
+    everything = [line.text for line in buffer.recent(10, level=logging.INFO)]
+    assert everything == ["boom", "tick47", "tick48", "tick49"]
+
+
+def test_scheduler_chatter_is_silenced_but_not_its_warnings() -> None:
+    configure_logging("INFO")
+    try:
+        for name in ("apscheduler.executors.default", "apscheduler.scheduler", "httpx2"):
+            assert not logging.getLogger(name).isEnabledFor(logging.INFO)
+            assert logging.getLogger(name).isEnabledFor(logging.WARNING)
+    finally:
+        logging.getLogger().removeHandler(recent_logs)

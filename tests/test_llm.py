@@ -17,6 +17,7 @@ from statisbot.domain.models import Message, MessageKind
 from statisbot.domain.time import iso_utc
 from statisbot.services.llm import (
     FINAL_SYSTEM,
+    REASONING_HEADROOM,
     Completion,
     LLMGateway,
     OpenRouterClient,
@@ -339,7 +340,7 @@ async def test_candidates_request_the_completion_budget(db) -> None:
 
     await llm.summarize(messages(2))
 
-    assert catalog.queries[0]["min_completion_tokens"] == 400
+    assert catalog.queries[0]["min_completion_tokens"] == 400 + REASONING_HEADROOM
 
 
 async def test_budget_is_rechecked_between_calls(db) -> None:
@@ -360,7 +361,7 @@ async def test_budget_is_rechecked_between_calls(db) -> None:
 async def test_exact_provider_cost_is_preferred_over_price_maths(db) -> None:
     catalog = FakeCatalog(["requested/model"], {"requested/model": (1_000.0, 1_000.0)})
     client = FakeClient(cost=0.0123, served_model="actual/model")
-    llm = gateway(db, catalog, client)
+    llm = gateway(db, catalog, client, settings_override=settings(monthly_budget_usd=100.0))
 
     await llm.summarize(messages(2))
 
@@ -500,8 +501,9 @@ async def test_missing_usage_is_estimated_not_recorded_as_free(db) -> None:
     user = "pablo: mensaje 0\npablo: mensaje 1"
     expected_prompt = max(1, (len(FINAL_SYSTEM) + len(user)) // 4)
     assert row["prompt_tokens"] == expected_prompt
-    assert row["completion_tokens"] == 400  # max_tokens of the final call
-    expected_cost = expected_prompt * 1_000 / 1e6 + 400 * 1_000 / 1e6
+    # max_tokens of the final call
+    assert row["completion_tokens"] == 400 + REASONING_HEADROOM
+    expected_cost = expected_prompt * 1_000 / 1e6 + (400 + REASONING_HEADROOM) * 1_000 / 1e6
     assert row["cost_usd"] == pytest.approx(expected_cost)
     assert row["cost_usd"] > 0.0
 
@@ -548,7 +550,7 @@ async def test_concurrent_summaries_reserve_budget_before_calling(db) -> None:
         db,
         catalog,
         client,
-        settings_override=settings(monthly_budget_usd=0.6),
+        settings_override=settings(monthly_budget_usd=2.0),
     )
 
     results = await asyncio.gather(
@@ -560,7 +562,7 @@ async def test_concurrent_summaries_reserve_budget_before_calling(db) -> None:
     assert len(client.calls) == 1
     spent = await db.scalar("SELECT COALESCE(SUM(cost_usd), 0) FROM llm_usage")
     assert spent == pytest.approx(0.05)
-    assert spent <= 0.6
+    assert spent <= 2.0
     assert await db.scalar("SELECT COUNT(*) FROM llm_usage WHERE status = 'reserved'") == 0
 
 

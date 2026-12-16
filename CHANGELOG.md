@@ -204,3 +204,7 @@ puras y tests.
 - Con un preset de OpenRouter configurado, los juicios y las porras usan antes sus
   modelos preferidos, y si el preset falla o responde vacío se prueba con los del
   catálogo en vez de rendirse.
+- Las llamadas a la IA reservan 1.000 tokens de margen: los modelos que razonan
+  agotaban el límite pensando y respondían vacío.
+- `/logs` guarda los avisos y errores aparte de la actividad normal, y las tareas
+  programadas ya no llenan el log.

@@ -24,6 +24,9 @@ class LogLine:
 class RecentLogs(logging.Handler):
     """The last lines, in memory, for /logs. A restart empties it.
 
+    Warnings and errors are kept apart from normal activity, so a chatty hour
+    can never push out the one line that explains a failure.
+
     Secrets are redacted on the way in: an exception can carry a URL with the
     bot token, and these lines end up in a chat. Tracebacks are reduced to the
     exception itself; the full one is in the container's log.
@@ -31,7 +34,8 @@ class RecentLogs(logging.Handler):
 
     def __init__(self, capacity: int = RECENT_CAPACITY) -> None:
         super().__init__(logging.INFO)
-        self._lines: deque[LogLine] = deque(maxlen=capacity)
+        self._problems: deque[LogLine] = deque(maxlen=capacity)
+        self._activity: deque[LogLine] = deque(maxlen=capacity)
         self._secrets: tuple[str, ...] = ()
 
     def redact(self, secrets: Iterable[str]) -> None:
@@ -49,13 +53,15 @@ class RecentLogs(logging.Handler):
             if len(text) > MAX_LINE:
                 text = text[: MAX_LINE - 1] + "…"
             at = datetime.fromtimestamp(record.created, UTC)
-            self._lines.append(LogLine(at, record.levelno, record.name, text))
+            kept = self._problems if record.levelno >= logging.WARNING else self._activity
+            kept.append(LogLine(at, record.levelno, record.name, text))
         except Exception:
             self.handleError(record)
 
     def recent(self, limit: int, *, level: int = logging.WARNING) -> list[LogLine]:
         """The newest ``limit`` lines at ``level`` or above, oldest first."""
-        return [line for line in list(self._lines) if line.level >= level][-limit:]
+        lines = [line for line in (*self._activity, *self._problems) if line.level >= level]
+        return sorted(lines, key=lambda line: line.at)[-limit:]
 
 
 # One per process, like the root logger it listens to.
@@ -68,6 +74,7 @@ def configure_logging(level: str, *, secrets: Iterable[str] = ()) -> None:
     root = logging.getLogger()
     if recent_logs not in root.handlers:
         root.addHandler(recent_logs)
-    # These log every HTTP call at DEBUG and are useless outside debugging.
-    for noisy in ("httpx", "httpcore", "openai", "urllib3"):
+    # One line per HTTP call, and two per scheduled job: with several jobs a
+    # minute that is most of the log. Their warnings still get through.
+    for noisy in ("httpx", "httpx2", "httpcore", "openai", "urllib3", "apscheduler"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
