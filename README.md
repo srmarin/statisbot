@@ -325,7 +325,8 @@ accepted, so the ZDR and price rules hold. Those models go before a preset too.
 The opt-in weekly roast goes through the same gateway, tagged
 `llm_usage.purpose = 'roast'`, with its own monthly sub-cap
 (`roast_budget_usd`, default $0.05) inside `monthly_budget_usd` and a
-160-token ceiling per call. It sends only a display name and capped weekly
+160-token ceiling per call, plus the 1,000 every call gets so that a reasoning
+model does not run out before writing. It sends only a display name and capped weekly
 numbers, never message text. `/estado` shows the roast's spend against its
 cap. With no API key, an exhausted cap or a failed call, the report uses a
 canned line instead; the roast is stored once per week, so a retried delivery
@@ -345,7 +346,7 @@ snapshot.
 
 ## Tests
 
-`make check` runs 774 tests in a few seconds. The interesting ones:
+`make check` runs 776 tests in a few seconds. The interesting ones:
 
 - both DST transitions, and the 23/25-hour days they produce;
 - local midnight boundaries (a 23:30 UTC message belongs to the next local day);

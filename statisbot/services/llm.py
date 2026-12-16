@@ -61,9 +61,13 @@ class LLMFailure(StrEnum):
 
 
 MAX_TEXT_CHARS = 500
-# One short paragraph. The reservation is priced from this, so it is also what
-# bounds a single roast's worst-case cost.
+# One short paragraph, before REASONING_HEADROOM.
 ROAST_MAX_TOKENS = 160
+# Added to every call's max_tokens. Reasoning models spend completion tokens
+# thinking before they write, and with a tight limit they run out and answer
+# with nothing. Only used tokens are billed, the prompts are what keep the text
+# short, and the reservation counts this in full.
+REASONING_HEADROOM = 1_000
 FAILURE_THRESHOLD = 3
 COOLDOWN = timedelta(minutes=5)
 # How long a reserved-but-unfinished call keeps counting against the budget.
@@ -424,6 +428,7 @@ class LLMGateway:
         purpose: Purpose = Purpose.SUMMARY,
         purpose_budget: float | None = None,
     ) -> str | None:
+        max_tokens += REASONING_HEADROOM
         # Checked per call, not once per summary: a map-reduce run makes several
         # calls and must not overshoot the monthly cap mid-way.
         candidates = (await self.candidates_for(role, min_completion_tokens=max_tokens))[
