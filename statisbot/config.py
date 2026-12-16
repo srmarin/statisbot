@@ -20,21 +20,39 @@ from pydantic_settings import (
 
 
 class RoleConfig(BaseModel):
-    """Floors for a model role. Models themselves are discovered, never pinned here."""
+    """Floors for a model role, and optionally which models to try first."""
 
     model_config = ConfigDict(frozen=True)
 
     min_context: int = 16_000
     max_price_in_per_m: float | None = None
+    # Completion ceiling sent to the provider. Unset, the prompt ceiling covers
+    # both, which rules out most models better than the cheapest ones.
+    max_price_out_per_m: float | None = None
+    # Discovery ranks by price, and the cheapest model is rarely the funniest.
+    # These are tried first, in order, but only if discovery accepts them, so
+    # the price and ZDR rules still hold. None available: plain discovery.
+    prefer: tuple[str, ...] = ()
 
 
-KNOWN_ROLES = frozenset({"fast", "smart"})
+KNOWN_ROLES = frozenset({"fast", "smart", "game"})
 
 
 def _default_roles() -> dict[str, RoleConfig]:
     return {
         "fast": RoleConfig(min_context=16_000, max_price_in_per_m=0.10),
         "smart": RoleConfig(min_context=128_000, max_price_in_per_m=0.50),
+        # /juicio and /porra: short calls where the writing is the whole point.
+        "game": RoleConfig(
+            min_context=32_000,
+            max_price_in_per_m=0.80,
+            max_price_out_per_m=2.50,
+            prefer=(
+                "mistralai/mistral-large-2512",
+                "mistralai/mistral-large-4-0",
+                "qwen/qwen3-235b-a22b-2507",
+            ),
+        ),
     }
 
 
@@ -51,6 +69,9 @@ class LLMConfig(BaseModel):
     # paragraph per chat and week costs a fraction of a cent; 0 disables the
     # LLM roast and leaves the canned fallback.
     roast_budget_usd: float = 0.05
+    # Sub-cap for /juicio and /porra, also inside monthly_budget_usd, so a
+    # quarrelsome week cannot leave the group without summaries. 0 disables them.
+    games_budget_usd: float = 0.40
     base_url: str = "https://openrouter.ai/api/v1"
     app_url: str = "https://github.com/srmarin/statisbot"
     app_title: str = "statisbot"
@@ -71,7 +92,9 @@ class LLMConfig(BaseModel):
     unknown_cost_price_per_m: float = 1.0
     roles: dict[str, RoleConfig] = Field(default_factory=_default_roles)
 
-    @field_validator("monthly_budget_usd", "roast_budget_usd", "unknown_cost_price_per_m")
+    @field_validator(
+        "monthly_budget_usd", "roast_budget_usd", "games_budget_usd", "unknown_cost_price_per_m"
+    )
     @classmethod
     def _non_negative_budget(cls, value: float) -> float:
         if value < 0:

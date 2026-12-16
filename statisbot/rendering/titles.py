@@ -84,6 +84,8 @@ def jokes_text(enabled: bool) -> str:
         "un monólogo (cinco mensajes seguidos sin que nadie conteste) y sacarte "
         "en el roast del informe semanal. Siempre en el grupo, nunca por privado, "
         "y con tu nombre, sin mencionarte.\n\n"
+        "Los juicios (/juicio) son aparte: te pueden juzgar mientras no uses "
+        "/bromas off.\n\n"
         f"{action}"
     )
 
@@ -95,7 +97,7 @@ def jokes_on_text() -> str:
 def jokes_off_text() -> str:
     return (
         "🃏 Bromas desactivadas. No volveré a nombrarte en un apodo de broma, "
-        "ni en un aviso de monólogo, ni en el roast."
+        "ni en un aviso de monólogo, ni en el roast, y no te podrán llevar a juicio."
     )
 
 

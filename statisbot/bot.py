@@ -34,7 +34,9 @@ from statisbot.config import Settings
 from statisbot.context import AppContext
 from statisbot.handlers import Handlers, build_handlers
 from statisbot.handlers.bits import silence_chat_ids
+from statisbot.handlers.porras import CALLBACK_PATTERN as PORRA_CALLBACK_PATTERN
 from statisbot.handlers.quedadas import CALLBACK_PATTERN as QUEDADA_CALLBACK_PATTERN
+from statisbot.handlers.trials import CALLBACK_PATTERN as TRIAL_CALLBACK_PATTERN
 from statisbot.health import write_heartbeat
 from statisbot.services.editions import EDITION_HOUR
 
@@ -127,6 +129,13 @@ def _register_handlers(application: TelegramApp, handlers: Handlers) -> None:
     application.add_handler(CommandHandler(["hall", "records"], handlers.hall.hall))
     application.add_handler(CommandHandler(["mapa", "heatmap"], handlers.bits.heatmap))
     application.add_handler(CommandHandler("palabra", handlers.bits.word))
+    application.add_handler(CommandHandler(["monedas", "saldo"], handlers.coins.wallet))
+    application.add_handler(CommandHandler("juicios", handlers.trials.records))
+    # New messages only: fixing a typo in the command must not hold a second
+    # trial or open a second porra.
+    once = filters.UpdateType.MESSAGE
+    application.add_handler(CommandHandler("juicio", handlers.trials.trial, filters=once))
+    application.add_handler(CommandHandler("porra", handlers.porras.porra, filters=once))
 
     application.add_handler(CallbackQueryHandler(handlers.summary.callback, pattern=r"^sum:"))
     application.add_handler(
@@ -142,6 +151,13 @@ def _register_handlers(application: TelegramApp, handlers: Handlers) -> None:
 
     application.add_handler(
         CallbackQueryHandler(handlers.quedadas.callback, pattern=QUEDADA_CALLBACK_PATTERN)
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(handlers.trials.callback, pattern=TRIAL_CALLBACK_PATTERN)
+    )
+    application.add_handler(
+        CallbackQueryHandler(handlers.porras.callback, pattern=PORRA_CALLBACK_PATTERN)
     )
 
     application.add_handler(MessageHandler(MESSAGE_FILTER, handlers.ingest.message))
@@ -184,6 +200,11 @@ def _schedule_jobs(application: TelegramApp, settings: Settings, runner: Handler
     # One-off reminders (/recordatorio): the database is the schedule, so one
     # repeating tick delivers whatever is due, including after a restart.
     queue.run_repeating(runner.reminders.due, interval=60, first=15, name="reminders_due")
+    # Appeals and porras keep their deadlines in the database too.
+    queue.run_repeating(runner.trials.tick, interval=60, first=20, name="trial_tick")
+    queue.run_repeating(runner.porras.tick, interval=60, first=25, name="porra_tick")
+    # /monedas pays what it owes on the spot; this is for whoever never asks.
+    queue.run_repeating(runner.coins.rewards, interval=600, first=30, name="coin_rewards")
 
     tz = ZoneInfo(settings.app.tz)
     # Five seconds past midnight: the previous day is over, including 23:59.

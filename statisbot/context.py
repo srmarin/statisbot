@@ -62,6 +62,9 @@ class LLMStatus:
     # The weekly roast's own sub-cap and what it has used this month.
     roast_budget_usd: float = 0.0
     roast_spent_usd: float = 0.0
+    # Same for /juicio and /porra.
+    games_budget_usd: float = 0.0
+    games_spent_usd: float = 0.0
 
 
 @dataclass(slots=True)
@@ -291,6 +294,8 @@ class AppContext:
                 strict_models=int(usage["strict_models"]),
                 roast_budget_usd=config.roast_budget_usd,
                 roast_spent_usd=usage["roast_spent"],
+                games_budget_usd=config.games_budget_usd,
+                games_spent_usd=usage["games_spent"],
             )
         return LLMStatus(
             enabled=False,
@@ -302,4 +307,5 @@ class AppContext:
             catalog_models=0,
             strict_models=0,
             roast_budget_usd=config.roast_budget_usd,
+            games_budget_usd=config.games_budget_usd,
         )

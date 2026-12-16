@@ -38,6 +38,9 @@ monthly_budget_usd = 1.0
 # Sub-cap for the opt-in weekly roast, counted inside monthly_budget_usd.
 # 0 keeps the roast on canned lines only.
 roast_budget_usd = 0.05
+# Sub-cap for /juicio and /porra, also inside monthly_budget_usd. A trial costs
+# around $0.003 with the default models. 0 closes the court.
+games_budget_usd = 0.40
 base_url = "https://openrouter.ai/api/v1"
 timeout_seconds = 30.0
 # If a provider omits cost metadata and the model is not in the catalog, price
@@ -51,6 +54,18 @@ max_price_in_per_m = 0.10
 [llm.roles.smart]
 min_context = 128000
 max_price_in_per_m = 0.50
+
+# /juicio and /porra. "prefer" is tried in order, but only if discovery accepts
+# the model (price, uptime, ZDR); with none available, the cheapest one is used.
+[llm.roles.game]
+min_context = 32000
+max_price_in_per_m = 0.80
+max_price_out_per_m = 2.50
+prefer = [
+    "mistralai/mistral-large-2512",
+    "mistralai/mistral-large-4-0",
+    "qwen/qwen3-235b-a22b-2507",
+]
 
 [bits]
 # Small recurring bits. Each one turns off without touching the others.
