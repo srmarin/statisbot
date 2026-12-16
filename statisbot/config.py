@@ -26,8 +26,8 @@ class RoleConfig(BaseModel):
 
     min_context: int = 16_000
     max_price_in_per_m: float | None = None
-    # Completion ceiling sent to the provider. Unset, the prompt ceiling covers
-    # both, which rules out most models better than the cheapest ones.
+    # Completion ceiling. Unset, the prompt ceiling covers both, which rules out
+    # most models: completions usually cost several times the prompt.
     max_price_out_per_m: float | None = None
     # Discovery ranks by price, and the cheapest model is rarely the funniest.
     # These are tried first, in order, but only if discovery accepts them, so
@@ -40,7 +40,7 @@ KNOWN_ROLES = frozenset({"fast", "smart", "game"})
 
 def _default_roles() -> dict[str, RoleConfig]:
     return {
-        "fast": RoleConfig(min_context=16_000, max_price_in_per_m=0.10),
+        "fast": RoleConfig(min_context=16_000, max_price_in_per_m=0.10, max_price_out_per_m=0.40),
         "smart": RoleConfig(min_context=128_000, max_price_in_per_m=0.50),
         # /juicio and /porra: short calls where the writing is the whole point.
         "game": RoleConfig(

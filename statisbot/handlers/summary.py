@@ -19,6 +19,7 @@ from statisbot.domain.stats import summarize_messages
 from statisbot.handlers.base import BaseHandler
 from statisbot.rendering.format import split_message
 from statisbot.rendering.reports import window_report
+from statisbot.services.summarizer import NullSummarizer
 from statisbot.services.windows import BUTTON_LABELS, WINDOW_KEYS, build_window
 
 logger = logging.getLogger(__name__)
@@ -89,7 +90,17 @@ class SummaryHandlers(BaseHandler):
             summary = (
                 await self.app.summarizer.summarize(messages, chat_id=chat_id) if messages else None
             )
-            report = window_report(stats, label=window.label, summary=summary)
+            report = window_report(
+                stats,
+                label=window.label,
+                summary=summary,
+                # Not a failure with no LLM configured, or with only stickers.
+                summary_failed=(
+                    summary is None
+                    and not isinstance(self.app.summarizer, NullSummarizer)
+                    and any(message.text for message in messages)
+                ),
+            )
 
             message = update.effective_message
             if message is None:

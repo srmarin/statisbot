@@ -196,3 +196,11 @@ puras y tests.
   exactas. El resultado lo vota el grupo y quien gana no puede decidirlo solo.
 - Rol `game` para el LLM, con modelos preferidos y presupuesto propio
   (`games_budget_usd`).
+- `/logs`: los últimos avisos y errores, por privado y solo para admins.
+- Los resúmenes ya no dependen de un único modelo: el tope de precio de salida
+  descartaba casi todos los candidatos del rol `fast`. Además, `/resumen` avisa si
+  la IA falla y `/juicio` distingue entre falta de presupuesto, IA caída y
+  respuesta inservible.
+- Con un preset de OpenRouter configurado, los juicios y las porras usan antes sus
+  modelos preferidos, y si el preset falla o responde vacío se prueba con los del
+  catálogo en vez de rendirse.

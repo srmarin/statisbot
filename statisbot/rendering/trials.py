@@ -117,8 +117,13 @@ _REFUSALS: dict[Refusal, str] = {
     ),
     Refusal.NO_CASE: "⚖️ No ha lugar. Esto no llega ni a discusión. Esforzaos más.",
     Refusal.JUDGE_FAILED: (
-        "⚖️ El juez está de baja: no hay presupuesto o no ha dicho nada coherente. "
-        "Prueba en un rato."
+        "⚖️ El juez ha vuelto del bar y no ha dicho nada coherente. Probad otra vez."
+    ),
+    Refusal.NO_BUDGET: (
+        "⚖️ Se acabó el presupuesto de juicios de este mes. La justicia gratuita era mentira."
+    ),
+    Refusal.JUDGE_DOWN: (
+        "⚖️ El juez no contesta: ha fallado la IA. Un admin puede ver por qué con /logs."
     ),
 }
 

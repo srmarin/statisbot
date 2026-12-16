@@ -132,7 +132,13 @@ def top_report(users: Sequence[UserCount], *, title: str) -> str:
     return "\n".join(lines)
 
 
-def window_report(stats: RangeStats, *, label: str, summary: str | None = None) -> str:
+def window_report(
+    stats: RangeStats,
+    *,
+    label: str,
+    summary: str | None = None,
+    summary_failed: bool = False,
+) -> str:
     header = f"💬 <b>Resumen de {escape(label)}</b>"
     if stats.total == 0:
         return f"{header}\n\nNo hay mensajes en ese tramo. 🤐"
@@ -148,6 +154,8 @@ def window_report(stats: RangeStats, *, label: str, summary: str | None = None) 
 
     if summary:
         lines += ["", f"<i>{escape(summary)}</i>"]
+    elif summary_failed:
+        lines += ["", "⚠️ La IA no ha podido escribir el resumen. Te dejo los números."]
 
     lines += ["", "<b>Por hora</b>", *_hour_lines(stats)]
     lines += ["", "<b>Quién habló</b>", *_ranking_lines(stats.per_user)]

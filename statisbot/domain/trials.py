@@ -56,7 +56,9 @@ class Refusal(StrEnum):
     NO_QUARREL = "no_quarrel"  # fewer than two people said something
     PARTY_ABSENT = "party_absent"  # a named party said nothing
     NO_CASE = "no_case"  # the judge found nothing to rule on
-    JUDGE_FAILED = "judge_failed"  # no budget, no model or an unusable answer
+    NO_BUDGET = "no_budget"
+    JUDGE_DOWN = "judge_down"  # no model answered
+    JUDGE_FAILED = "judge_failed"  # it answered, but nothing usable
 
 
 class AppealResult(StrEnum):
@@ -238,8 +240,8 @@ def parse_verdict(
     if data.get("hay_caso") is False:
         return Refusal.NO_CASE
 
-    winner = labels.get(str(data.get("gana") or "").strip().upper())
-    loser = labels.get(str(data.get("pierde") or "").strip().upper())
+    winner = _who(data.get("gana"), labels, names)
+    loser = _who(data.get("pierde"), labels, names)
     if winner is None or loser is None or winner == loser:
         return None
     if not required <= {winner, loser}:
@@ -267,8 +269,21 @@ def parse_verdict(
         ruling=ruling,
         fallacy=field("falacia", 220),
         sentence=field("condena", 260),
-        contempt_user_id=labels.get(str(data.get("desacato") or "").strip().upper()),
+        contempt_user_id=_who(data.get("desacato"), labels, names),
     )
+
+
+def _who(value: object, labels: Mapping[str, int], names: Mapping[int, str]) -> int | None:
+    """A participant from ``P1``, ``P1 (Ana)`` or, failing that, their exact name.
+
+    Models drift from the label they were asked for. A name two people share is
+    no answer.
+    """
+    text = str(value or "").strip()
+    if match := re.match(r"P\d+\b", text, re.IGNORECASE):
+        return labels.get(match[0].upper())
+    matches = [uid for uid in labels.values() if names.get(uid, "").casefold() == text.casefold()]
+    return matches[0] if text and len(matches) == 1 else None
 
 
 def extract_json(raw: str | None) -> dict[str, object] | None:

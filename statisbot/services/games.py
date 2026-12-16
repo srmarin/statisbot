@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
+from statisbot.services.llm import LLMFailure
+
 
 @runtime_checkable
 class GameLLM(Protocol):
@@ -16,3 +18,5 @@ class GameLLM(Protocol):
         temperature: float,
         max_tokens: int,
     ) -> str | None: ...
+
+    def game_failure(self) -> LLMFailure | None: ...

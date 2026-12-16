@@ -29,7 +29,13 @@ def main() -> int:
         print(f"Invalid configuration:\n{exc}", file=sys.stderr)
         return EXIT_CONFIG
 
-    configure_logging(settings.app.log_level)
+    configure_logging(
+        settings.app.log_level,
+        secrets=(
+            settings.telegram.bot_token.get_secret_value(),
+            settings.llm.api_key.get_secret_value(),
+        ),
+    )
     logger.info("starting statisbot")
 
     try:

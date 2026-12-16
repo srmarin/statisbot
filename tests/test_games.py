@@ -56,7 +56,8 @@ from statisbot.domain.trials import (
 from statisbot.handlers.coins import CoinHandlers
 from statisbot.handlers.porras import PorraHandlers
 from statisbot.handlers.trials import TrialHandlers
-from statisbot.services.llm import Completion, LLMGateway, Purpose, Role
+from statisbot.services.catalog import ModelCatalog
+from statisbot.services.llm import Completion, LLMFailure, LLMGateway, Purpose, Role
 from tests.conftest import message as make_message
 
 CHAT_ID = -100
@@ -81,10 +82,14 @@ class FakeLLM:
     def __init__(self, *answers: Any) -> None:
         self.answers = [a if isinstance(a, str) or a is None else json.dumps(a) for a in answers]
         self.prompts: list[str] = []
+        self.failure: LLMFailure | None = LLMFailure.PROVIDER
 
     async def play(self, *, system: str, prompt: str, **kwargs: Any) -> str | None:
         self.prompts.append(prompt)
         return self.answers.pop(0)
+
+    def game_failure(self) -> LLMFailure | None:
+        return self.failure
 
     async def summarize(self, messages: Any, *, chat_id: int | None = None) -> str | None:
         return None
@@ -353,6 +358,15 @@ def test_a_ruling_is_read_even_when_wrapped_in_prose() -> None:
     assert verdict.ruling.startswith("Luis atribuyó")  # the label became a name
 
 
+def test_the_judge_may_answer_with_names_or_decorated_labels() -> None:
+    for winner, loser in (("P1 (Ana)", "p2"), ("Ana", "luis")):
+        verdict = parse_verdict(json.dumps(ruling(gana=winner, pierde=loser)), LABELS, NAMES)
+        assert isinstance(verdict, Verdict)
+        assert (verdict.winner_user_id, verdict.loser_user_id) == (ANA, LUIS)
+    twins = {ANA: "Alex", LUIS: "Alex"}
+    assert parse_verdict(json.dumps(ruling(gana="Alex")), LABELS, twins) is None
+
+
 @pytest.mark.parametrize(
     "answer",
     [
@@ -428,15 +442,22 @@ async def test_one_bad_answer_is_retried_and_two_are_not(db: Database, tmp_path:
     app = build(db, tmp_path, llm)
     await say(app, (ANA, "a"), (LUIS, "b"))
     assert "SENTENCIA" in (await hold(app))[2].bot.edited[0][1]
-    assert "de baja" in (await hold(app))[2].bot.edited[0][1]
+    assert "nada coherente" in (await hold(app))[2].bot.edited[0][1]
     assert await db.scalar("SELECT COUNT(*) FROM trials") == 1
 
 
-async def test_no_budget_is_not_retried(db: Database, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [(LLMFailure.BUDGET, "presupuesto"), (LLMFailure.PROVIDER, "/logs")],
+)
+async def test_a_failed_call_is_not_retried_and_says_why(
+    db: Database, tmp_path: Path, failure: LLMFailure, expected: str
+) -> None:
     llm = FakeLLM(None)
+    llm.failure = failure
     app = build(db, tmp_path, llm)
     await say(app, (ANA, "a"), (LUIS, "b"))
-    assert "de baja" in (await hold(app))[2].bot.edited[0][1]
+    assert expected in (await hold(app))[2].bot.edited[0][1]
     assert len(llm.prompts) == 1
 
 
@@ -824,6 +845,7 @@ async def test_games_prefer_better_models_within_their_own_budget(
 
     # A worst case that does not fit the sub-cap never reaches the provider.
     assert await gateway.play(**ask, max_tokens=2000) is None  # type: ignore[arg-type]
+    assert gateway.game_failure() is LLMFailure.BUDGET
     assert len(client.calls) == 1
     # Preferred models that discovery rejects are not forced in.
     gateway._catalog = FakeCatalog("tiny/cheap")  # type: ignore[assignment]
@@ -834,3 +856,22 @@ def test_refusals_all_have_a_text() -> None:
     from statisbot.rendering.trials import refusal_text
 
     assert all(refusal_text(refusal) for refusal in Refusal)
+
+
+async def test_every_candidate_fits_the_price_cap_the_provider_enforces(db: Database) -> None:
+    """Candidates above the completion cap can only ever be refused."""
+    for model, completion in (("cheap/ok", 0.3), ("cheap/in-only", 0.9)):
+        await db.execute(
+            "INSERT INTO model_catalog (model_id, context_length, prompt_price, completion_price,"
+            " strict_zdr, max_completion_tokens, uptime, fetched_at)"
+            " VALUES (?, 128000, 0.05, ?, 1, 8000, 100, ?)",
+            (model, completion, NOW.isoformat()),
+        )
+    settings = Settings(llm={"api_key": "k"})
+    gateway = LLMGateway(
+        settings=settings,
+        db=db,
+        catalog=ModelCatalog(db, base_url="https://example.invalid"),
+        client=FakeClient(),
+    )
+    assert await gateway.candidates_for(Role.FAST) == ["cheap/ok"]

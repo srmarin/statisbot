@@ -51,6 +51,15 @@ class Purpose(StrEnum):
     GAME = "game"
 
 
+class LLMFailure(StrEnum):
+    """Why a call produced nothing, for a caller that wants to say so."""
+
+    BUDGET = "budget"
+    NO_MODEL = "no_model"
+    PROVIDER = "provider"
+    TIMEOUT = "timeout"
+
+
 MAX_TEXT_CHARS = 500
 # One short paragraph. The reservation is priced from this, so it is also what
 # bounds a single roast's worst-case cost.
@@ -225,6 +234,9 @@ class LLMGateway:
         # Serialises "read committed spend, then reserve" so two concurrent
         # summaries cannot both see the same remaining budget.
         self._budget_lock = asyncio.Lock()
+        # Last failure per purpose. Two chats failing at once may read each
+        # other's reason; it only picks the wording of an apology.
+        self._last_failure: dict[Purpose, LLMFailure] = {}
 
     # -- public ------------------------------------------------------------
 
@@ -329,6 +341,10 @@ class LLMGateway:
             logger.warning("roast for chat %s exceeded its %.1fs deadline", chat_id, deadline)
             return None
 
+    def game_failure(self) -> LLMFailure | None:
+        """Why the last :meth:`play` returned None."""
+        return self._last_failure.get(Purpose.GAME)
+
     async def play(
         self,
         *,
@@ -354,6 +370,7 @@ class LLMGateway:
                 )
         except TimeoutError:
             logger.warning("game call for chat %s exceeded its %.1fs deadline", chat_id, deadline)
+            self._last_failure[Purpose.GAME] = LLMFailure.TIMEOUT
             return None
 
     async def spent_this_month(self, purpose: Purpose | None = None) -> float:
@@ -413,6 +430,8 @@ class LLMGateway:
             : self._settings.llm.max_candidates
         ]
         if not candidates:
+            logger.warning("no model in the catalog fits role %s (%s)", role, purpose)
+            self._last_failure[purpose] = LLMFailure.NO_MODEL
             return None
 
         # Reserve the worst case before the provider sees the request, so two
@@ -429,6 +448,7 @@ class LLMGateway:
             purpose_budget=purpose_budget,
         )
         if reservation_id is None:
+            self._last_failure[purpose] = LLMFailure.BUDGET
             return None
 
         attempted = False
@@ -453,7 +473,16 @@ class LLMGateway:
             # usable. Treat that as a failed attempt, so the next candidate gets
             # a chance instead of the caller receiving an empty paragraph.
             if not result.text.strip():
-                self._register_failure(model, UnusableCompletion("empty response"))
+                self._register_failure(
+                    model,
+                    UnusableCompletion(
+                        # All tokens and no text is a model that spent its
+                        # allowance reasoning.
+                        f"empty response from {result.model or model} "
+                        f"(finish_reason={result.finish_reason}, "
+                        f"{result.completion_tokens} tokens)"
+                    ),
+                )
                 continue
             if result.finish_reason in UNUSABLE_FINISH_REASONS:
                 self._register_failure(
@@ -472,8 +501,16 @@ class LLMGateway:
                 user=user,
                 max_tokens=max_tokens,
             )
+            logger.info(
+                "llm ok: %s with %s (%s tokens out, finish %s)",
+                purpose,
+                result.model or model,
+                result.completion_tokens,
+                result.finish_reason,
+            )
             return result.text
 
+        self._last_failure[purpose] = LLMFailure.PROVIDER
         if not attempted:
             # No request left this process, so the reservation never bought a
             # call; release it instead of charging the budget for nothing.
@@ -631,23 +668,29 @@ class LLMGateway:
         await self._db.execute("DELETE FROM llm_usage WHERE id = ?", (reservation_id,))
 
     async def candidates_for(self, role: str, *, min_completion_tokens: int = 0) -> list[str]:
-        preset = self._settings.llm.model.strip()
-        if preset:
-            # An explicit preset owns model selection; routing still carries the
-            # same provider options, so it cannot weaken the policy.
-            return [preset]
-
         config = self._role_config(role)
         found = await self._catalog.candidates(
             min_context=config.min_context,
             max_price_in_per_m=config.max_price_in_per_m,
+            # The provider enforces this one too (see provider_options), so a
+            # model above it would be a candidate that can only ever fail.
+            max_price_out_per_m=_completion_cap(config),
             min_uptime=self._settings.llm.min_uptime,
             min_completion_tokens=min_completion_tokens,
             strict_zdr=self._settings.llm.policy != "non_zdr_fallback",
         )
         # Discovery has the last word: a preferred model it did not return is
         # too expensive, down or not ZDR, and is skipped.
-        return [model for model in config.prefer if model in found] or found
+        preferred = [model for model in config.prefer if model in found]
+        preset = self._settings.llm.model.strip()
+        if not preset:
+            return preferred or found
+        # An explicit preset goes before discovery, but not before a role's own
+        # preference: "cheapest" is a fine summary and a terrible judge. It is
+        # never the only candidate if there is another, because a preset that
+        # answers with nothing would leave the caller with nothing. Routing
+        # carries the same provider options, so it cannot weaken the policy.
+        return [*preferred, preset] if preferred else [preset, *found]
 
     def provider_options(self, role: str) -> dict[str, Any]:
         """Provider routing options for ``role``.
@@ -664,8 +707,7 @@ class LLMGateway:
             config = self._role_config(role)
             cap = config.max_price_in_per_m
             if cap is not None and math.isfinite(cap):
-                out = config.max_price_out_per_m
-                options["max_price"] = {"prompt": cap, "completion": cap if out is None else out}
+                options["max_price"] = {"prompt": cap, "completion": _completion_cap(config)}
         return {"provider": options}
 
     def _role_config(self, role: str) -> RoleConfig:
@@ -745,6 +787,11 @@ class LLMGateway:
             + completion_tokens * completion_price / 1_000_000
         )
         return prompt_tokens, completion_tokens, cost
+
+
+def _completion_cap(config: RoleConfig) -> float | None:
+    out = config.max_price_out_per_m
+    return config.max_price_in_per_m if out is None else out
 
 
 def _usage_cost(usage: Any) -> float | None:
