@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import logging
 
-from telegram import Update
-from telegram.constants import ChatType
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ChatType, ParseMode
 from telegram.error import Forbidden
 from telegram.ext import ContextTypes
+from telegram.helpers import create_deep_linked_url
 
 from statisbot.handlers.base import BaseHandler
 from statisbot.logging_setup import LogLine, recent_logs
@@ -15,6 +16,7 @@ from statisbot.rendering.format import escape
 
 LOGS_DEFAULT = 15
 LOGS_MAX = 50
+LOGS_PAYLOAD = "logs"
 _ICONS = {logging.INFO: "▫️", logging.WARNING: "⚠️"}
 
 
@@ -47,7 +49,7 @@ class AdminHandlers(BaseHandler):
                 f"<b>Presupuesto restante:</b> ${status.remaining_usd:.2f}",
                 f"<b>Roast semanal:</b> ${status.roast_spent_usd:.4f} "
                 f"de ${status.roast_budget_usd:.2f} este mes",
-                f"<b>Juicios y porras:</b> ${status.games_spent_usd:.4f} "
+                f"<b>Juegos con IA:</b> ${status.games_spent_usd:.4f} "
                 f"de ${status.games_budget_usd:.2f} este mes",
             ]
         else:
@@ -61,7 +63,8 @@ class AdminHandlers(BaseHandler):
         """/logs [n] [todo]: recent warnings and errors, always by private message.
 
         They name chats, models and errors, which is nobody else's business. It
-        is also the one command that works in a private chat, for admins only.
+        is also the one command that works in a private chat besides /start, for
+        admins only.
         """
         chat, user = update.effective_chat, update.effective_user
         if chat is None or user is None:
@@ -75,24 +78,56 @@ class AdminHandlers(BaseHandler):
                 await self.reply(update, "Esto es solo para administradores.")
             return
 
-        words = [word.casefold() for word in context.args or []]
+        try:
+            await self._send_logs(context, user.id, context.args or [])
+        except Forbidden:
+            await self._offer_private_chat(update, context)
+            return
+        if not private:
+            await self.reply(update, "📬 Te los he mandado por privado.")
+
+    async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """/start in an admin's private chat: the other end of the /logs button."""
+        chat, user = update.effective_chat, update.effective_user
+        if chat is None or user is None or chat.type != ChatType.PRIVATE:
+            return
+        if not self.is_admin(update):
+            return
+        if context.args == [LOGS_PAYLOAD]:
+            await self._send_logs(context, user.id, [])
+            return
+        await self.reply(
+            update, "👋 Hola. Aquí puedes usar <code>/logs</code> para ver los últimos errores."
+        )
+
+    async def _send_logs(
+        self, context: ContextTypes.DEFAULT_TYPE, user_id: int, args: list[str]
+    ) -> None:
+        words = [word.casefold() for word in args]
         everything = "todo" in words
         limit = next((int(word) for word in words if word.isdecimal()), LOGS_DEFAULT)
         lines = recent_logs.recent(
             max(1, min(limit, LOGS_MAX)),
             level=logging.INFO if everything else logging.WARNING,
         )
-        try:
-            await self.say(context, user.id, self._logs_text(lines, everything=everything))
-        except Forbidden:
-            await self.reply(
-                update,
-                "No puedo escribirte por privado. Abre un chat conmigo, pulsa Iniciar "
-                "y repite /logs.",
-            )
+        await self.say(context, user_id, self._logs_text(lines, everything=everything))
+
+    async def _offer_private_chat(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Telegram refuses both when the admin never wrote first and when they
+        blocked the bot, so the text has to fit either case."""
+        message = update.effective_message
+        if message is None:
             return
-        if not private:
-            await self.reply(update, "📬 Te los he mandado por privado.")
+        url = create_deep_linked_url(context.bot.username, LOGS_PAYLOAD)
+        await message.reply_text(
+            "📪 Telegram no me deja escribirte por privado: o aún no has abierto un chat "
+            "conmigo, o me tienes bloqueado. Pulsa el botón, dale a Iniciar (o "
+            "desbloquéame) y te los mando. Si no llegan, escribe /logs allí.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("🪵 Ver los logs en privado", url=url)]]
+            ),
+        )
 
     def _logs_text(self, lines: list[LogLine], *, everything: bool) -> str:
         if not lines:

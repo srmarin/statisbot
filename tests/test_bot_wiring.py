@@ -66,6 +66,9 @@ def test_application_registers_callbacks_and_commands() -> None:
         "juicio",
         "juicios",
         "porra",
+        "sobrevive",
+        "perfil",
+        "perfiles",
         "logs",
     } <= commands
     patterns = {
@@ -73,7 +76,7 @@ def test_application_registers_callbacks_and_commands() -> None:
         for handler in handlers
         if isinstance(handler, CallbackQueryHandler) and handler.pattern is not None
     }
-    assert {r"^qd:", r"^tr:", r"^pb:"} <= patterns
+    assert {r"^qd:", r"^tr:", r"^pb:", r"^sv:"} <= patterns
 
 
 def test_scheduled_jobs_are_registered() -> None:
@@ -95,6 +98,7 @@ def test_scheduled_jobs_are_registered() -> None:
         "trial_tick",
         "porra_tick",
         "coin_rewards",
+        "survival_tick",
     }
 
     # The healthcheck allows 180s of silence; a minute between stamps leaves

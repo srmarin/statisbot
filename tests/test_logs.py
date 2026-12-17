@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from telegram import Chat, Message, MessageEntity, Update, User
 from telegram.error import Forbidden
+from telegram.ext import CommandHandler
 
+from statisbot.bot import build_application
 from statisbot.config import Settings
 from statisbot.context import AppContext
 from statisbot.handlers.admin import AdminHandlers
@@ -35,6 +39,8 @@ def logs(monkeypatch: pytest.MonkeyPatch) -> Iterator[RecentLogs]:
 
 
 class FakeBot:
+    username = "statis_bot"
+
     def __init__(self, *, blocked: bool = False) -> None:
         self.sent: list[tuple[int, str]] = []
         self.blocked = blocked
@@ -46,7 +52,14 @@ class FakeBot:
 
 
 async def ask(
-    db: Any, tmp_path: Path, user_id: int, *args: str, private: bool = False, blocked: bool = False
+    db: Any,
+    tmp_path: Path,
+    user_id: int,
+    *args: str,
+    private: bool = False,
+    blocked: bool = False,
+    command: str = "logs",
+    urls: list[str] | None = None,
 ) -> tuple[list[str], list[tuple[int, str]]]:
     settings = Settings(
         telegram={"bot_token": TOKEN, "allowed_chat_ids": {CHAT_ID}, "admin_user_ids": {ADMIN}},
@@ -56,6 +69,8 @@ async def ask(
 
     async def reply_text(text: str, **kwargs: Any) -> None:
         replies.append(text)
+        if urls is not None and (markup := kwargs.get("reply_markup")):
+            urls.extend(button.url for row in markup.inline_keyboard for button in row)
 
     chat = SimpleNamespace(
         id=user_id if private else CHAT_ID, type="private" if private else "supergroup"
@@ -67,7 +82,7 @@ async def ask(
     )
     bot = FakeBot(blocked=blocked)
     handlers = AdminHandlers(AppContext.build(settings, db=db))
-    await handlers.logs(update, SimpleNamespace(args=list(args), bot=bot))  # type: ignore[arg-type]
+    await getattr(handlers, command)(update, SimpleNamespace(args=list(args), bot=bot))
     return replies, bot.sent
 
 
@@ -100,11 +115,65 @@ async def test_nobody_else_gets_anything(db: Any, tmp_path: Path, logs: RecentLo
     assert await ask(db, tmp_path, OTHER, private=True) == ([], [])
 
 
-async def test_an_admin_who_never_opened_the_chat_is_told_how(
+async def test_an_admin_the_bot_cannot_write_to_gets_a_button(
     db: Any, tmp_path: Path, logs: RecentLogs
 ) -> None:
-    replies, _ = await ask(db, tmp_path, ADMIN, blocked=True)
-    assert "pulsa Iniciar" in replies[0]
+    logging.getLogger("statisbot.services.llm").error("boom")
+    urls: list[str] = []
+    [reply], sent = await ask(db, tmp_path, ADMIN, blocked=True, urls=urls)
+    assert urls == ["https://t.me/statis_bot?start=logs"]
+    # Both reasons for a Forbidden are covered, and no log line leaks.
+    assert "Iniciar" in reply and "bloqueado" in reply
+    assert "boom" not in reply and sent == []
+
+
+async def test_private_start_sends_the_logs_or_says_hello(
+    db: Any, tmp_path: Path, logs: RecentLogs
+) -> None:
+    logging.getLogger("statisbot.services.llm").error("boom")
+    replies, sent = await ask(db, tmp_path, ADMIN, "logs", private=True, command="start")
+    assert replies == []
+    [(chat_id, text)] = sent
+    assert chat_id == ADMIN and "boom" in text
+
+    replies, sent = await ask(db, tmp_path, ADMIN, private=True, command="start")
+    assert "/logs" in replies[0] and sent == []
+
+    for args in ([], ["logs"]):
+        result = await ask(db, tmp_path, OTHER, *args, private=True, command="start")
+        assert result == ([], [])
+
+
+def test_only_an_admins_private_start_reaches_the_admin_handler(tmp_path: Path) -> None:
+    application = build_application(
+        Settings(
+            telegram={"bot_token": TOKEN, "allowed_chat_ids": {CHAT_ID}, "admin_user_ids": {ADMIN}},
+            app={"db_path": tmp_path / "live.db"},
+        )
+    )
+    handlers = application.bot_data["handlers"]
+    starts = [
+        handler
+        for handler in application.handlers[0]
+        if isinstance(handler, CommandHandler) and "start" in handler.commands
+    ]
+
+    def route(user_id: int, chat: Chat) -> Any:
+        message = Message(
+            message_id=1,
+            date=datetime(2026, 6, 1, 10, tzinfo=UTC),
+            chat=chat,
+            from_user=User(id=user_id, first_name="Ana", is_bot=False),
+            text="/start logs",
+            entities=[MessageEntity(type=MessageEntity.BOT_COMMAND, offset=0, length=6)],
+        )
+        message.set_bot(FakeBot())  # type: ignore[arg-type]
+        update = Update(update_id=1, message=message)
+        return next(h.callback for h in starts if h.check_update(update))
+
+    assert route(ADMIN, Chat(id=ADMIN, type="private")) == handlers.admin.start
+    assert route(OTHER, Chat(id=OTHER, type="private")) == handlers.misc.start
+    assert route(ADMIN, Chat(id=CHAT_ID, type="supergroup")) == handlers.misc.start
 
 
 async def test_empty_and_bounded(db: Any, tmp_path: Path) -> None:

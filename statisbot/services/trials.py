@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timedelta
 
 from statisbot.db.trials import TrialRepository
+from statisbot.domain.answers import extract_json
 from statisbot.domain.ports import MessageStore, PrefsStore
 from statisbot.domain.prefs import JOKES_PREF, PREF_OFF
 from statisbot.domain.time import ChatClock
@@ -16,7 +17,6 @@ from statisbot.domain.trials import (
     LOOKBACK,
     JudgedTrial,
     Refusal,
-    extract_json,
     judge_prompt,
     label_participants,
     parse_verdict,

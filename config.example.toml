@@ -38,7 +38,7 @@ monthly_budget_usd = 1.0
 # Sub-cap for the opt-in weekly roast, counted inside monthly_budget_usd.
 # 0 keeps the roast on canned lines only.
 roast_budget_usd = 0.05
-# Sub-cap for /juicio and /porra, also inside monthly_budget_usd. A trial costs
+# Sub-cap for /juicio, /porra and /sobrevive, also inside monthly_budget_usd. A trial costs
 # around $0.003 with the default models. 0 closes the court.
 games_budget_usd = 0.40
 base_url = "https://openrouter.ai/api/v1"

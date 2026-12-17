@@ -14,6 +14,14 @@ from typing import Protocol
 from statisbot.domain.activity import ActivityEvent, MemberActivity, MemberDayActivity
 from statisbot.domain.models import IngestResult, Message, UserCount
 from statisbot.domain.privacy import ForgetReport, ProgressionReport, RetentionReport
+from statisbot.domain.profiles import Member
+from statisbot.domain.survival import (
+    Game,
+    Outcome,
+    Scenario,
+    SubmitResult,
+    SurvivalRecord,
+)
 from statisbot.domain.time import ChatClock
 
 
@@ -173,3 +181,72 @@ class ActivityStore(Protocol):
     async def ensure_ready(self, clock: ChatClock) -> None: ...
 
     async def rebuild(self, clock: ChatClock, chat_id: int | None = None) -> int: ...
+
+
+class ProfileStore(Protocol):
+    """What each member does for a living, as told by them or by an admin."""
+
+    async def get(self, chat_id: int, user_id: int) -> str | None: ...
+
+    async def set(self, chat_id: int, user_id: int, profile: str, now: datetime) -> bool:
+        """False, and nothing stored, for a member who used /forget."""
+        ...
+
+    async def delete(self, chat_id: int, user_id: int) -> bool: ...
+
+    async def all(self, chat_id: int) -> dict[int, str]: ...
+
+    async def members(self, chat_id: int) -> list[Member]:
+        """Everybody known in the chat who has not used /forget."""
+        ...
+
+
+class SurvivalStore(Protocol):
+    """``open -> judging -> finished``, or cancelled from either of the first two.
+
+    Every transition is a guarded write in the transaction that moves the
+    coins; the loser of a race gets None.
+    """
+
+    async def create(
+        self,
+        chat_id: int,
+        creator_user_id: int,
+        scenario: Scenario,
+        closes_at: datetime,
+        now: datetime,
+    ) -> Game | None:
+        """None when the chat already has a game open or being judged."""
+        ...
+
+    async def get(self, game_id: int) -> Game | None: ...
+
+    async def active(self, chat_id: int) -> Game | None: ...
+
+    async def set_message_id(self, game_id: int, message_id: int) -> None: ...
+
+    async def submit(self, game_id: int, user_id: int, plan: str, now: datetime) -> SubmitResult:
+        """Store or replace a plan. The ante is taken once, with the first."""
+        ...
+
+    async def start_judging(self, game_id: int, now: datetime) -> Game | None: ...
+
+    async def finish(self, game_id: int, outcome: Outcome, now: datetime) -> Game | None:
+        """From judging only: store the fates, pay the pot, erase the plans."""
+        ...
+
+    async def cancel(self, game_id: int, now: datetime) -> Game | None:
+        """Give every ante back and erase the plans."""
+        ...
+
+    async def due(self, now: datetime) -> list[Game]:
+        """Open games whose time is up."""
+        ...
+
+    async def stuck(self, now: datetime) -> list[Game]:
+        """Games a dead process left being judged (JUDGING_TIMEOUT)."""
+        ...
+
+    async def recent_titles(self, chat_id: int, limit: int) -> list[str]: ...
+
+    async def records(self, chat_id: int) -> list[SurvivalRecord]: ...

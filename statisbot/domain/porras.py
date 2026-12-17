@@ -14,8 +14,8 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from zoneinfo import ZoneInfo
 
+from statisbot.domain.answers import extract_json
 from statisbot.domain.reminders import ReminderError, ReminderProblem, parse_reminder
-from statisbot.domain.trials import extract_json
 
 MAX_OPEN = 5
 MAX_QUESTION = 200

@@ -33,6 +33,9 @@ Python 3.13, SQLite, python-telegram-bot, OpenRouter.
 | `/juicio [@a @b] [reason]` | the LLM rules on the last two hours' quarrel, or on the one around the message you reply to: winner, worst fallacy, sentence. The loser pays 20 coins and can appeal once within 24 h to a group vote |
 | `/juicios` | trials won and lost per member |
 | `/porra [bet]` | bet coins with buttons. Free text (or a reply to somebody's boast) goes through the LLM; `/porra 2h ¿Quién gana? \| Madrid \| Barça` does not. On its own, lists the active ones |
+| `/sobrevive [theme]` | the LLM invents a mess with the group's jobs in mind; reply to its card with a plan within 5 minutes and it decides who makes it. 10 coins to enter, survivors split the pot. `/sobrevive ranking` counts who lives and who dies |
+| `/perfil [text\|borrar]` | what I do for a living, for `/sobrevive` to joke about. Admins can set several at once, one `Name: profile` per line |
+| `/perfiles` | everybody's profiles |
 | `/monedas` | balance, the daily allowance (claimed by asking), last movements and the ranking (alias `/saldo`) |
 | `/all` | mention everyone the bot has seen |
 | `/privacidad` | what is stored and for how long |
@@ -41,7 +44,7 @@ Python 3.13, SQLite, python-telegram-bot, OpenRouter.
 | `/bromas [on\|off]` | opt in to joke titles such as El Fantasma, monologue callouts and the weekly roast (off by default) |
 | `/forget` | delete everything of mine, including messages and backups |
 | `/estado` | admin: timezone, retention, catalog and LLM spend |
-| `/logs [n] [todo]` | admin: the last warnings and errors since the bot started (`todo` adds normal activity), always sent by private message, secrets redacted; also works in a private chat with the bot |
+| `/logs [n] [todo]` | admin: the last warnings and errors since the bot started (`todo` adds normal activity), always sent by private message, secrets redacted; also works in a private chat with the bot. If the bot cannot write to you yet (or you blocked it), it replies with a button that opens the chat and sends them |
 
 Scheduled work, all in the configured timezone:
 
@@ -49,6 +52,7 @@ Scheduled work, all in the configured timezone:
 |---|---|
 | every minute | `reminders_due`: deliver due reminders, once each |
 | every minute | `trial_tick` and `porra_tick`: close appeals, stop bets and settle votes whose time is up |
+| every minute | `survival_tick`: judge the `/sobrevive` games whose time is up, cancel and refund the stuck ones, update the minutes left on the open cards |
 | every 10 min | `coin_rewards`: pay completed quests and duels won, once each, silently |
 | 00:00:05 daily | daily report for the completed day |
 | 00:00:05 Monday | weekly report for the completed Monday–Sunday week, with titles, the best gardener (largest weekly plant growth), the palabra de la semana and the opt-in roast |
@@ -230,6 +234,23 @@ the winning stakes. After betting closes the group votes the result: two votes
 with it. A vote unsettled after seven days takes the fair lead or refunds
 everybody, and so does a porra with bets on one side only.
 
+`/sobrevive` is played in the open. Plans are replies to the game's card, so they
+are archived like any other message, and a new reply replaces the earlier plan.
+There is one live game per chat, with 2 to 12 players. The ante is taken with the
+first plan, and whoever cannot afford it plays for free without a share of the
+pot. If nobody survives, the house keeps it. The game ends after five minutes, or
+earlier when its creator or an admin presses the button. With fewer than two
+plans, a failed LLM call or a game interrupted by a restart, every ante goes
+back and the bot says so. When a game ends its copy of the plans is erased and the
+stories are only in the chat: the database keeps who lived, who died and the title.
+
+Profiles (`/perfil`) are personal data: free text of up to 200 characters about
+what somebody does, written by them or by an admin. They are stored in the
+database, visible to the group with `/perfiles`, and sent with display names to
+the LLM provider when a game is invented or judged, under the same ZDR policy as
+everything else. `/perfil borrar` deletes yours, and so does `/forget`, after
+which nobody can write you another. Keep real ones out of this repository.
+
 `local_date` and `local_hour` are the columns the daily, weekly, top and chart queries use. On a DST day
 the local day is 23 or 25 hours long; reports filter on those columns, and only
 the relative `/resumen` windows build a UTC range (`ChatClock.day_bounds_utc`)
@@ -316,7 +337,7 @@ caps both prompt and completion at that figure. `policy = "non_zdr_fallback"`
 is an escape hatch: it still sends `data_collection: "deny"` but drops the ZDR
 and price constraints, so it is not the strict guarantee.
 
-`/juicio` and `/porra` use the `game` role, tagged `purpose = 'game'`, with their
+`/juicio`, `/porra` and `/sobrevive` use the `game` role, tagged `purpose = 'game'`, with their
 own sub-cap (`games_budget_usd`, default $0.40) inside `monthly_budget_usd`.
 Discovery ranks by price, and the cheapest model is rarely the funniest, so the
 role has a `prefer` list: tried in order, only with models discovery already
@@ -346,7 +367,7 @@ snapshot.
 
 ## Tests
 
-`make check` runs 776 tests in a few seconds. The interesting ones:
+`make check` runs 852 tests in a few seconds. The interesting ones:
 
 - both DST transitions, and the 23/25-hour days they produce;
 - local midnight boundaries (a 23:30 UTC message belongs to the next local day);
@@ -386,7 +407,9 @@ snapshot.
   any provider call, its spend in `/estado`, and the canned fallback;
 - games: every balance matching its ledger, winners unable to declare themselves
   winners, the pot paid out exactly, an appeal swapping sides and money once, and
-  a ruling that names outsiders, pings or is not JSON never being published.
+  a ruling that names outsiders, pings or is not JSON never being published;
+- sobrevive: a reply to anything else ignored, plans still archived, the button and
+  the clock never judging twice, and every failure ending in a refund and a message.
 
 ## Limitations
 

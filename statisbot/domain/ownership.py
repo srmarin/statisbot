@@ -203,6 +203,32 @@ TABLES: tuple[TablePolicy, ...] = (
         retention=Retention.CONTENT,
     ),
     TablePolicy(
+        name="survival_players",
+        # Like porra_bets: pruned with its game, never on its own date, so an
+        # ante cannot vanish from a live pot. STATS is what makes /progreso off
+        # delete a member's games with their coins.
+        owner_columns=("user_id",),
+        retention=Retention.STATS,
+    ),
+    TablePolicy(
+        name="survival_games",
+        # Generated text that belongs to the group. It ages out with the
+        # messages, and takes its players' fates with it (ON DELETE CASCADE).
+        reference_columns=("creator_user_id",),
+        date_column="closes_at",
+        date_kind=DateKind.TIMESTAMP,
+        retention=Retention.CONTENT,
+    ),
+    TablePolicy(
+        name="member_profiles",
+        # Set once and true for years: it lives until its owner changes it,
+        # deletes it or uses /forget.
+        owner_columns=("user_id",),
+        date_column="updated_at",
+        date_kind=DateKind.TIMESTAMP,
+        retention=Retention.NEVER,
+    ),
+    TablePolicy(
         name="users",
         owner_columns=("user_id",),
         date_column="last_seen",

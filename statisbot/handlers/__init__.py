@@ -22,6 +22,7 @@ from statisbot.handlers.moments import MomentHandlers
 from statisbot.handlers.plants import PlantHandlers
 from statisbot.handlers.porras import PorraHandlers
 from statisbot.handlers.privacy import PrivacyHandlers
+from statisbot.handlers.profiles import ProfileHandlers
 from statisbot.handlers.quedadas import QuedadaHandlers
 from statisbot.handlers.questions import QuestionHandlers
 from statisbot.handlers.quests import QuestHandlers
@@ -30,6 +31,7 @@ from statisbot.handlers.reminders import ReminderHandlers
 from statisbot.handlers.stats import StatsHandlers
 from statisbot.handlers.streaks import StreakHandlers
 from statisbot.handlers.summary import SummaryHandlers
+from statisbot.handlers.survival import SurvivalHandlers
 from statisbot.handlers.titles import TitleHandlers
 from statisbot.handlers.trials import TrialHandlers
 from statisbot.handlers.wrapped import WrappedHandlers
@@ -61,6 +63,8 @@ class Handlers:
     coins: CoinHandlers
     trials: TrialHandlers
     porras: PorraHandlers
+    survival: SurvivalHandlers
+    profiles: ProfileHandlers
 
 
 def build_handlers(app: AppContext) -> Handlers:
@@ -89,4 +93,6 @@ def build_handlers(app: AppContext) -> Handlers:
         coins=CoinHandlers(app),
         trials=TrialHandlers(app),
         porras=PorraHandlers(app),
+        survival=SurvivalHandlers(app),
+        profiles=ProfileHandlers(app),
     )
