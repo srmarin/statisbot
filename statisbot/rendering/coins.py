@@ -18,7 +18,9 @@ _REASONS: dict[Reason, str] = {
     Reason.APPEAL: "apelación",
     Reason.BET: "apuesta",
     Reason.PAYOUT: "porra ganada",
-    Reason.REFUND: "apuesta devuelta",
+    Reason.REFUND: "devolución",
+    Reason.ANTE: "entrada a /sobrevive",
+    Reason.SURVIVAL: "salir vivo de /sobrevive",
 }
 _MEDALS = ("🥇", "🥈", "🥉")
 

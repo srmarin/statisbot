@@ -25,6 +25,8 @@ class Reason(StrEnum):
     BET = "bet"
     PAYOUT = "payout"
     REFUND = "refund"
+    ANTE = "ante"
+    SURVIVAL = "survival"
 
 
 @dataclass(frozen=True, slots=True)

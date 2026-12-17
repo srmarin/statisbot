@@ -36,6 +36,7 @@ from statisbot.handlers import Handlers, build_handlers
 from statisbot.handlers.bits import silence_chat_ids
 from statisbot.handlers.porras import CALLBACK_PATTERN as PORRA_CALLBACK_PATTERN
 from statisbot.handlers.quedadas import CALLBACK_PATTERN as QUEDADA_CALLBACK_PATTERN
+from statisbot.handlers.survival import CALLBACK_PATTERN as SURVIVAL_CALLBACK_PATTERN
 from statisbot.handlers.trials import CALLBACK_PATTERN as TRIAL_CALLBACK_PATTERN
 from statisbot.health import write_heartbeat
 from statisbot.services.editions import EDITION_HOUR
@@ -51,6 +52,11 @@ ALLOWED_UPDATES = [Update.MESSAGE, Update.EDITED_MESSAGE, Update.CALLBACK_QUERY]
 # Commands are handled by CommandHandler, and status updates (joins, pins,
 # title changes) are not conversation. The ingester also rejects kind=OTHER.
 MESSAGE_FILTER = filters.UpdateType.MESSAGE & ~filters.COMMAND & ~filters.StatusUpdate.ALL
+
+# A plan for /sobrevive is an ordinary reply. Its handler runs in a group of its
+# own, after ingest, because PTB stops at the first match within a group.
+PLAN_FILTER = filters.UpdateType.MESSAGE & filters.REPLY & filters.TEXT & ~filters.COMMAND
+PLAN_GROUP = 1
 
 # How often modo silencio looks for quiet chats. The claim in job_runs is what
 # limits it to one nudge per quiet period, not this interval.
@@ -97,6 +103,11 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 def _register_handlers(application: TelegramApp, handlers: Handlers) -> None:
+    # First match wins: only an admin's private /start goes to the admin handler.
+    admins = filters.User(user_id=handlers.admin.app.settings.telegram.admin_user_ids)
+    application.add_handler(
+        CommandHandler("start", handlers.admin.start, filters=filters.ChatType.PRIVATE & admins)
+    )
     application.add_handler(CommandHandler(["start"], handlers.misc.start))
     application.add_handler(CommandHandler(["help"], handlers.misc.help))
     application.add_handler(CommandHandler("stats", handlers.stats.stats))
@@ -132,11 +143,14 @@ def _register_handlers(application: TelegramApp, handlers: Handlers) -> None:
     application.add_handler(CommandHandler("palabra", handlers.bits.word))
     application.add_handler(CommandHandler(["monedas", "saldo"], handlers.coins.wallet))
     application.add_handler(CommandHandler("juicios", handlers.trials.records))
+    application.add_handler(CommandHandler("perfil", handlers.profiles.profile))
+    application.add_handler(CommandHandler("perfiles", handlers.profiles.profiles))
     # New messages only: fixing a typo in the command must not hold a second
-    # trial or open a second porra.
+    # trial, open a second porra or start a second game.
     once = filters.UpdateType.MESSAGE
     application.add_handler(CommandHandler("juicio", handlers.trials.trial, filters=once))
     application.add_handler(CommandHandler("porra", handlers.porras.porra, filters=once))
+    application.add_handler(CommandHandler("sobrevive", handlers.survival.survive, filters=once))
 
     application.add_handler(CallbackQueryHandler(handlers.summary.callback, pattern=r"^sum:"))
     application.add_handler(
@@ -160,10 +174,16 @@ def _register_handlers(application: TelegramApp, handlers: Handlers) -> None:
     application.add_handler(
         CallbackQueryHandler(handlers.porras.callback, pattern=PORRA_CALLBACK_PATTERN)
     )
+    application.add_handler(
+        CallbackQueryHandler(handlers.survival.callback, pattern=SURVIVAL_CALLBACK_PATTERN)
+    )
 
     application.add_handler(MessageHandler(MESSAGE_FILTER, handlers.ingest.message))
     application.add_handler(
         MessageHandler(filters.UpdateType.EDITED_MESSAGE, handlers.ingest.edited)
+    )
+    application.add_handler(
+        MessageHandler(PLAN_FILTER, handlers.survival.plan_reply), group=PLAN_GROUP
     )
 
 
@@ -206,6 +226,8 @@ def _schedule_jobs(application: TelegramApp, settings: Settings, runner: Handler
     queue.run_repeating(runner.porras.tick, interval=60, first=25, name="porra_tick")
     # /monedas pays what it owes on the spot; this is for whoever never asks.
     queue.run_repeating(runner.coins.rewards, interval=600, first=30, name="coin_rewards")
+    # /sobrevive: judge the games whose five minutes are up.
+    queue.run_repeating(runner.survival.tick, interval=60, first=35, name="survival_tick")
 
     tz = ZoneInfo(settings.app.tz)
     # Five seconds past midnight: the previous day is over, including 23:59.

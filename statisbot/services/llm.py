@@ -68,6 +68,10 @@ ROAST_MAX_TOKENS = 160
 # with nothing. Only used tokens are billed, the prompts are what keep the text
 # short, and the reservation counts this in full.
 REASONING_HEADROOM = 1_000
+# timeout_seconds suits short answers. One that may be long, such as everybody's
+# fate in a full /sobrevive, gets a second per this many tokens of its limit:
+# about 50s there, which still leaves time for another model in the deadline.
+TOKENS_PER_TIMEOUT_SECOND = 80
 FAILURE_THRESHOLD = 3
 COOLDOWN = timedelta(minutes=5)
 # How long a reserved-but-unfinished call keeps counting against the budget.
@@ -193,6 +197,7 @@ class OpenRouterClient:
             temperature=temperature,
             max_tokens=max_tokens,
             extra_body=extra_body,
+            timeout=max(self._timeout, max_tokens / TOKENS_PER_TIMEOUT_SECOND),
         )
         choice = response.choices[0]
         usage = response.usage

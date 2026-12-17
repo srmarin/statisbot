@@ -208,3 +208,13 @@ puras y tests.
   agotaban el límite pensando y respondían vacío.
 - `/logs` guarda los avisos y errores aparte de la actividad normal, y las tareas
   programadas ya no llenan el log.
+- `/sobrevive [tema]`: la IA inventa un marrón a la medida del grupo y cada uno
+  responde a su mensaje, en el propio grupo, con su plan. A los cinco minutos, o
+  antes si lo cierra quien lo empezó o un admin, decide quién sale vivo. Entrar
+  cuesta 10 monedas y los supervivientes se reparten el bote. Si faltan planes o la
+  IA falla, se devuelve todo y se avisa. `/sobrevive ranking` lleva la cuenta.
+- `/perfil` y `/perfiles`: a qué se dedica cada uno, para que los marrones vayan con
+  nombre y oficio. Los admins pueden poner varios de golpe. Se borran con
+  `/perfil borrar` y con `/forget`.
+- Si el bot no puede escribir por privado, `/logs` responde con un botón que abre
+  el chat y los manda; `/start` en privado ya contesta a los admins.
